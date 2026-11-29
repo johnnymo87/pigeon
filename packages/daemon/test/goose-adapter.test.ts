@@ -30,10 +30,10 @@ const session = (over: Partial<SessionRecord> = {}): SessionRecord =>
   }) as SessionRecord;
 
 function makeAdapter(reach: Reachability, deliverImpl?: () => Promise<unknown>) {
-  const delivered: Array<{ commandId: string; text: string }> = [];
+  const delivered: Array<{ commandId: string; text: string; opts?: { images?: unknown[] } }> = [];
   const runner = {
-    deliver: async (commandId: string, text: string) => {
-      delivered.push({ commandId, text });
+    deliver: async (commandId: string, text: string, opts?: { images?: unknown[] }) => {
+      delivered.push(opts ? { commandId, text, opts } : { commandId, text });
       return deliverImpl ? await deliverImpl() : { ok: true, meta: { mode: "prompt" } };
     },
   } as unknown as GooseSessionRunner;
@@ -110,15 +110,97 @@ describe("GooseAcpAdapter delivery contract", () => {
     expect(res.error).toMatch(/endpoint/i);
   });
 
-  it("says so when asked to deliver an attachment instead of dropping it", async () => {
+  it("delivers supported image attachments (png, jpeg, jpg alias, gif, webp) as ACP image blocks", async () => {
+    const cases: Array<{ mime: string; expectedMime: string; filename: string }> = [
+      { mime: "image/png", expectedMime: "image/png", filename: "a.png" },
+      { mime: "image/jpeg", expectedMime: "image/jpeg", filename: "a.jpg" },
+      { mime: "image/jpg", expectedMime: "image/jpeg", filename: "b.jpg" },
+      { mime: "IMAGE/GIF; charset=binary", expectedMime: "image/gif", filename: "a.gif" },
+      { mime: "image/webp", expectedMime: "image/webp", filename: "a.webp" },
+    ];
+    for (const c of cases) {
+      const { adapter, delivered } = makeAdapter({ kind: "ok" });
+      const b64 = Buffer.from("fake-image-bytes").toString("base64");
+      const res = await adapter.deliverCommand(session(), "look at this", {
+        commandId: "c1",
+        senderId: OWNER,
+        media: { mime: c.mime, filename: c.filename, url: `data:${c.mime};base64,${b64}` },
+      });
+      expect(res.ok).toBe(true);
+      expect(delivered).toEqual([
+        {
+          commandId: "c1",
+          text: "look at this",
+          opts: { images: [{ type: "image", data: b64, mimeType: c.expectedMime }] },
+        },
+      ]);
+    }
+  });
+
+  it("refuses unsupported file types with a clear message before probing", async () => {
+    let probed = 0;
+    const runner = { deliver: async () => ({ ok: true }) } as unknown as GooseSessionRunner;
+    const adapter = new GooseAcpAdapter({
+      runnerFor: () => runner,
+      allowedSenderIds: OWNERS,
+      reachability: async () => {
+        probed++;
+        return { kind: "ok" };
+      },
+      log: () => {},
+    });
+    for (const mime of ["application/pdf", "text/plain", "image/svg+xml"]) {
+      const res = await adapter.deliverCommand(session(), "here is a file", {
+        commandId: "c1",
+        senderId: OWNER,
+        media: { mime, filename: "doc", url: `data:${mime};base64,AAAA` },
+      });
+      expect(res.ok).toBe(false);
+      expect(res.error).toContain(mime);
+      expect(res.error).toMatch(/PNG, JPEG, GIF, and WebP/i);
+    }
+    expect(probed).toBe(0);
+  });
+
+  it("refuses images larger than 5 MiB decoded and accepts exact 5 MiB", async () => {
     const { adapter, delivered } = makeAdapter({ kind: "ok" });
-    const res = await adapter.deliverCommand(session(), "look at this", {
+    const overB64 = Buffer.alloc(5 * 1024 * 1024 + 1, 1).toString("base64");
+    const overRes = await adapter.deliverCommand(session(), "big", {
       commandId: "c1",
       senderId: OWNER,
-      media: { mime: "image/png", filename: "a.png", url: "data:image/png;base64,AA" },
+      media: { mime: "image/png", filename: "big.png", url: `data:image/png;base64,${overB64}` },
     });
-    expect(res.ok).toBe(false);
-    expect(res.error).toMatch(/attachment/i);
+    expect(overRes.ok).toBe(false);
+    expect(overRes.error).toMatch(/too large/i);
+    expect(overRes.error).toMatch(/5 MB/i);
+    expect(delivered).toEqual([]);
+
+    const exactB64 = Buffer.alloc(5 * 1024 * 1024, 1).toString("base64");
+    const exactRes = await adapter.deliverCommand(session(), "exact", {
+      commandId: "c2",
+      senderId: OWNER,
+      media: { mime: "image/png", filename: "exact.png", url: `data:image/png;base64,${exactB64}` },
+    });
+    expect(exactRes.ok).toBe(true);
+    expect(delivered).toHaveLength(1);
+  });
+
+  it("refuses malformed or empty image data URLs", async () => {
+    const { adapter, delivered } = makeAdapter({ kind: "ok" });
+    const badUrl = await adapter.deliverCommand(session(), "bad", {
+      commandId: "c1",
+      senderId: OWNER,
+      media: { mime: "image/png", filename: "a.png", url: "https://example.com/a.png" },
+    });
+    expect(badUrl.ok).toBe(false);
+    expect(badUrl.error).toMatch(/data URL/i);
+
+    const emptyData = await adapter.deliverCommand(session(), "empty", {
+      commandId: "c2",
+      senderId: OWNER,
+      media: { mime: "image/png", filename: "a.png", url: "data:image/png;base64," },
+    });
+    expect(emptyData.ok).toBe(false);
     expect(delivered).toEqual([]);
   });
 

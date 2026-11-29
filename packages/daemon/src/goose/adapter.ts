@@ -37,8 +37,71 @@ import type {
 import type { SessionRecord } from "../storage/types.js";
 import { IN_REPLY_TO_MAX_CHARS } from "../adapters/goose-pull.js";
 import { gooseCommandIn, pinnedCommandRefusal } from "./builtin-commands.js";
+import type { GooseImageContent } from "./acp-client.js";
 import { classifyReachability, type Reachability } from "./preflight.js";
 import type { GooseSessionRunner } from "./session-runner.js";
+
+/**
+ * Per-image decoded byte limit for goose ACP prompts (5 MiB decoded, ~6.67 MiB
+ * base64). Sits at Anthropic's 5 MB image cap and well below honkd's 16 MiB
+ * default WebSocket frame limit. Large Slack photos (>1568px) are already
+ * thumbnailed by the worker's `pickSlackFile` before reaching the daemon.
+ */
+export const MAX_GOOSE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+export const SUPPORTED_GOOSE_IMAGE_MIMES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+const BASE64_DATA_URL = /^data:[^;,]+(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/;
+
+export function parseGooseImageMedia(
+  media: NonNullable<CommandDeliveryContext["media"]>,
+): { ok: true; image: GooseImageContent } | { ok: false; error: string } {
+  const rawMime = media.mime.split(";")[0]?.trim().toLowerCase() ?? "";
+  const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+  if (!SUPPORTED_GOOSE_IMAGE_MIMES.has(mimeType)) {
+    return {
+      ok: false,
+      error: `unsupported file type for goose sessions (${media.mime}): only PNG, JPEG, GIF, and WebP images are supported`,
+    };
+  }
+  const match = BASE64_DATA_URL.exec(media.url);
+  if (!match) {
+    return {
+      ok: false,
+      error: "could not read image attachment (invalid data URL)",
+    };
+  }
+  const base64 = match[1]!.replace(/\s+/g, "");
+  if (base64.length === 0) {
+    return {
+      ok: false,
+      error: "image attachment is empty",
+    };
+  }
+  const decodedBytes = Buffer.byteLength(base64, "base64");
+  if (decodedBytes === 0) {
+    return {
+      ok: false,
+      error: "image attachment is empty",
+    };
+  }
+  if (decodedBytes > MAX_GOOSE_IMAGE_BYTES) {
+    const mb = (decodedBytes / (1024 * 1024)).toFixed(1);
+    return {
+      ok: false,
+      error: `image is too large for goose sessions (${mb} MB, max 5 MB)`,
+    };
+  }
+  return {
+    ok: true,
+    image: { type: "image", data: base64, mimeType },
+  };
+}
 
 export interface GooseAcpAdapterOptions {
   /** Resolves (creating if needed) the long-lived runner for this session. */
@@ -122,14 +185,13 @@ export class GooseAcpAdapter implements CommandDeliveryAdapter {
       };
     }
 
+    let images: GooseImageContent[] | undefined;
     if (context.media) {
-      // Saying so beats silently dropping it: the ACP prompt surface this client
-      // is allowed to use carries text only, and a caption-less photo would
-      // otherwise arrive as a placeholder describing a file goose never got.
-      return {
-        ok: false,
-        error: "file attachments are not supported for goose sessions yet",
-      };
+      const parsed = parseGooseImageMedia(context.media);
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error };
+      }
+      images = [parsed.image];
     }
 
     const probe = this.opts.reachability ?? classifyReachability;
@@ -165,7 +227,10 @@ export class GooseAcpAdapter implements CommandDeliveryAdapter {
     }
 
     const runner = this.opts.runnerFor(session);
-    return runner.deliver(context.commandId, withReplyContext(command, context));
+    const promptText = withReplyContext(command, context);
+    return images
+      ? runner.deliver(context.commandId, promptText, { images })
+      : runner.deliver(context.commandId, promptText);
   }
 
   // deliverQuestionReply is deliberately NOT implemented. The question-reply path

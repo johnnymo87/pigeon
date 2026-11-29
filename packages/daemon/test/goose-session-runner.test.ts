@@ -116,11 +116,12 @@ class FakeClient {
   closed = false;
   isHonk = false;
   supportsResumeOnly = true;
+  supportsImages = true;
   /** Resolvers for in-flight prompts, keyed by the text that started them. */
   private turns: Array<{ text: string; resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
   prompts: string[] = [];
-  promptOptions: Array<{ clientReqId?: string } | undefined> = [];
-  steers: Array<{ runId: string; text: string }> = [];
+  promptOptions: Array<{ clientReqId?: string; images?: readonly unknown[] } | undefined> = [];
+  steers: Array<{ runId: string; text: string; options?: { images?: readonly unknown[] } }> = [];
   steerOutcome: unknown = { kind: "steered", runId: "run_1", messageId: "m1" };
   transports: Array<{ closed: boolean }> = [];
   get openTransports(): number {
@@ -159,16 +160,25 @@ class FakeClient {
   steerSessionIds: string[] = [];
   activeRunIdSessionIds: string[] = [];
 
-  prompt(sessionId: string, text: string, options?: { clientReqId?: string }): Promise<unknown> {
+  prompt(
+    sessionId: string,
+    text: string,
+    options?: { clientReqId?: string; images?: readonly unknown[] },
+  ): Promise<unknown> {
     this.promptSessionIds.push(sessionId);
     this.prompts.push(text);
     this.promptOptions.push(options);
     return new Promise((resolve, reject) => this.turns.push({ text, resolve, reject }));
   }
   steerImpl: (() => Promise<unknown>) | undefined;
-  async steer(sessionId: string, runId: string, text: string): Promise<unknown> {
+  async steer(
+    sessionId: string,
+    runId: string,
+    text: string,
+    options?: { images?: readonly unknown[] },
+  ): Promise<unknown> {
     this.steerSessionIds.push(sessionId);
-    this.steers.push({ runId, text });
+    this.steers.push(options ? { runId, text, options } : { runId, text });
     if (this.steerImpl) return this.steerImpl();
     return this.steerOutcome;
   }
@@ -3683,6 +3693,88 @@ describe("GooseSessionRunner session title", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe("image delivery", () => {
+    const sampleImage = { type: "image" as const, data: "iVBORw0KGgo=", mimeType: "image/png" };
+
+    it("passes images through deliver -> prompt", async () => {
+      const { runner, client } = makeRunner();
+      const res = await runner.deliver("c1", "describe this", { images: [sampleImage] });
+      expect(res.ok).toBe(true);
+      expect(client.prompts).toEqual(["describe this"]);
+      expect(client.promptOptions[0]?.images).toEqual([sampleImage]);
+      client.finishTurn("end_turn");
+      await runner.settled();
+    });
+
+    it("preserves images when queued behind an active turn and drained later", async () => {
+      const { runner, client } = makeRunner();
+      client.ownership = "pending";
+      await runner.deliver("c1", "first");
+      const res = await runner.deliver("c2", "second with img", { images: [sampleImage] });
+      expect(res).toEqual({ ok: true, meta: { mode: "queued" } });
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      // Give microtask drain a tick
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(client.prompts).toEqual(["first", "second with img"]);
+      expect(client.promptOptions[1]?.images).toEqual([sampleImage]);
+      client.finishTurn("end_turn");
+      await runner.settled();
+    });
+
+    it("passes images on steer and preserves them if steer is unconsumed and re-queued", async () => {
+      const { runner, client } = makeRunner();
+      client.isHonk = true;
+      client.ownership = "own";
+      client.setRunId("20260918_1", "run_1");
+
+      await runner.deliver("c1", "first");
+      const res = await runner.deliver("c2", "steer img", { images: [sampleImage] });
+      expect(res).toEqual({ ok: true, meta: { mode: "steered", runId: "run_1" } });
+      expect(client.steers).toEqual([
+        { runId: "run_1", text: "steer img", options: { images: [sampleImage] } },
+      ]);
+
+      // Mark steer unconsumed -> re-enqueued -> drained after first turn finishes
+      runner.onSteerUnconsumed("m1");
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(client.prompts).toEqual(["first", "steer img"]);
+      expect(client.promptOptions[1]?.images).toEqual([sampleImage]);
+      client.finishTurn("end_turn");
+      await runner.settled();
+    });
+
+    it("preserves images on honkd mid-turn reconnect and resend", async () => {
+      const { runner, client } = makeRunner({ honkReconnectBudgetMs: 5_000 });
+      client.isHonk = true;
+
+      await runner.deliver("c1", "with img", { images: [sampleImage] });
+      client.dropSocket();
+      client.failTurn(new DisconnectedDuringTurn("20260918_1", "run_1", 1006));
+      await new Promise((r) => setTimeout(r, 20));
+
+      expect(client.prompts).toEqual(["with img", "with img"]);
+      expect(client.promptOptions[1]?.images).toEqual([sampleImage]);
+      client.finishTurn("end_turn");
+      await runner.settled();
+    });
+
+    it("refuses image delivery when the connected goose server advertises supportsImages === false", async () => {
+      const { runner, client } = makeRunner();
+      client.supportsImages = false;
+
+      const res = await runner.deliver("c1", "describe this", { images: [sampleImage] });
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/image/i);
+      expect(client.prompts).toEqual([]);
     });
   });
 });

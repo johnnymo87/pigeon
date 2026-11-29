@@ -100,6 +100,36 @@ export interface GooseUnknownRequest {
 export type PromptOutcome = GooseReceipt | GooseBusy | GooseUnknownRequest;
 export type SteerOutcome = GooseSteered | GooseNoActiveRun;
 
+/** An image content block in the ACP `session/prompt` / `steer` `prompt` array. */
+export interface GooseImageContent {
+  type: "image";
+  data: string;
+  mimeType: string;
+}
+
+/**
+ * Builds the ACP `prompt` content-block array for `session/prompt` and
+ * `_goose/unstable/session/steer`. Preserves the exact `[{ type: "text", text }]`
+ * shape when no images are attached.
+ */
+export function buildPromptBlocks(
+  text: string,
+  images?: readonly GooseImageContent[],
+): Array<Record<string, unknown>> {
+  if (!images || images.length === 0) {
+    return [{ type: "text", text }];
+  }
+  const blocks: Array<Record<string, unknown>> = images.map((img) => ({
+    type: "image",
+    data: img.data,
+    mimeType: img.mimeType,
+  }));
+  if (text.length > 0) {
+    blocks.push({ type: "text", text });
+  }
+  return blocks;
+}
+
 export type RunState = "unknown" | "idle" | "running";
 
 /**
@@ -522,6 +552,7 @@ export class GooseAcpClient {
   private closed = false;
   private honk = false;
   private honkFeatures: string[] = [];
+  private imageSupported = true;
   private nextId = 0;
   private pending = new Map<string, Pending>();
   private tracks = new Map<string, SessionTrack>();
@@ -830,6 +861,15 @@ export class GooseAcpClient {
     return this.honkFeatures;
   }
 
+  /**
+   * Whether the connected peer advertises ACP image prompt support
+   * (`agentCapabilities.promptCapabilities.image`). Defaults to `true` when
+   * omitted by minimal test fakes; `false` when explicitly advertised as false.
+   */
+  get supportsImages(): boolean {
+    return this.imageSupported;
+  }
+
   async connect(): Promise<void> {
     const previous = this.transport;
     this.transport = undefined;
@@ -872,7 +912,16 @@ export class GooseAcpClient {
     } else {
       this.honkFeatures = [];
     }
-    this.log("goose acp connected", { url: this.opts.url, isHonk: this.honk, features: this.honkFeatures });
+    const promptCaps = (
+      initRes.result?.agentCapabilities as { promptCapabilities?: { image?: unknown } } | undefined
+    )?.promptCapabilities;
+    this.imageSupported = promptCaps?.image === false ? false : true;
+    this.log("goose acp connected", {
+      url: this.opts.url,
+      isHonk: this.honk,
+      features: this.honkFeatures,
+      supportsImages: this.imageSupported,
+    });
   }
 
   /**
@@ -1046,11 +1095,13 @@ export class GooseAcpClient {
        * `session/load` is a real reload of the session.
        */
       reattach?: boolean;
+      /** Optional ACP image content blocks attached to this prompt. */
+      images?: readonly GooseImageContent[];
     },
   ): Promise<PromptOutcome> {
     const params: Record<string, unknown> = {
       sessionId,
-      prompt: [{ type: "text", text }],
+      prompt: buildPromptBlocks(text, options?.images),
     };
     let crid: string;
     if (this.honk) {
@@ -1156,10 +1207,15 @@ export class GooseAcpClient {
   }
 
   /** Injects into the RUNNING turn identified by `expectedRunId` (CAS). */
-  async steer(sessionId: string, expectedRunId: string, text: string): Promise<SteerOutcome> {
+  async steer(
+    sessionId: string,
+    expectedRunId: string,
+    text: string,
+    options?: { images?: readonly GooseImageContent[] },
+  ): Promise<SteerOutcome> {
     const res = await this.call(
       "_goose/unstable/session/steer",
-      { sessionId, expectedRunId, prompt: [{ type: "text", text }] },
+      { sessionId, expectedRunId, prompt: buildPromptBlocks(text, options?.images) },
       { sessionId, isTurn: false },
     );
     if (res.error) {

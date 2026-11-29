@@ -55,6 +55,7 @@ import {
   DisconnectedDuringTurn,
   GooseTurnFailedError,
   isTurnFailedError,
+  type GooseImageContent,
   type RunOwnership,
   type RunState,
   type RunStateInfo,
@@ -145,14 +146,26 @@ export interface RunnerClient {
   readonly isHonk?: boolean;
   /** True when honkd advertises resume_only feature. */
   readonly supportsResumeOnly?: boolean;
+  /** False when the peer explicitly advertises promptCapabilities.image === false. */
+  readonly supportsImages?: boolean;
   /** Round-trips a cheap request; never settles on a dead socket. */
   ping(): Promise<void>;
   prompt(
     sessionId: string,
     text: string,
-    options?: { clientReqId?: string; resumeOnly?: boolean; reattach?: boolean },
+    options?: {
+      clientReqId?: string;
+      resumeOnly?: boolean;
+      reattach?: boolean;
+      images?: readonly GooseImageContent[];
+    },
   ): Promise<unknown>;
-  steer(sessionId: string, expectedRunId: string, text: string): Promise<unknown>;
+  steer(
+    sessionId: string,
+    expectedRunId: string,
+    text: string,
+    options?: { images?: readonly GooseImageContent[] },
+  ): Promise<unknown>;
   activeRunId(sessionId: string): string | undefined;
   runOwnership?(sessionId: string): RunOwnership;
   runState?(sessionId: string): RunState;
@@ -269,6 +282,7 @@ export function resolveTurnOrigin(commandId: string, origin?: GooseTurnOrigin): 
 export interface QueuedItem {
   commandId: string;
   text: string;
+  images?: readonly GooseImageContent[];
   queuedNoticeSent?: boolean;
   origin?: GooseTurnOrigin;
 }
@@ -377,7 +391,10 @@ export class GooseSessionRunner {
   private suspended = false;
   private drainHeld = false;
   private queue: QueuedItem[] = [];
-  private sentSteers = new Map<string, { commandId: string; text: string; createdAt: number }>();
+  private sentSteers = new Map<
+    string,
+    { commandId: string; text: string; images?: readonly GooseImageContent[]; createdAt: number }
+  >();
   private unconsumedSteerIds = new Map<string, number>();
   private draining = false;
   private drainFallbackTimer: ReturnType<typeof setTimeout> | undefined;
@@ -535,6 +552,8 @@ export class GooseSessionRunner {
       steer.commandId,
       steer.text,
       "your message reached goose too late for the turn it was added to; queued",
+      undefined,
+      steer.images,
     ).catch((err) => {
       this.log("goose runner: onSteerUnconsumed enqueue failed", {
         sessionId: this.sessionId,
@@ -782,9 +801,10 @@ export class GooseSessionRunner {
   async deliver(
     commandId: string,
     text: string,
-    opts?: { origin?: GooseTurnOrigin },
+    opts?: { origin?: GooseTurnOrigin; images?: readonly GooseImageContent[] },
   ): Promise<DeliverOutcome> {
     const origin = resolveTurnOrigin(commandId, opts?.origin);
+    const images = opts?.images && opts.images.length > 0 ? opts.images : undefined;
     this.clearIdleSocketTimer();
 
     // 3a. Redelivery of the command that started the turn we are already running.
@@ -808,21 +828,29 @@ export class GooseSessionRunner {
     // then its ownership is "unknown" and messages queue, as before.
     if (this.turn) {
       if (origin === "swarm") {
-        return this.enqueue(commandId, text, undefined, origin);
+        return this.enqueue(commandId, text, undefined, origin, images);
       }
       const isOwn = this.ownsActiveRun();
       const runId = this.runId();
       if (!isOwn || !runId) {
-        return this.enqueue(commandId, text, undefined, origin);
+        return this.enqueue(commandId, text, undefined, origin, images);
       }
 
       await this.ensureConnected();
+      if (images && this.opts.client.supportsImages === false) {
+        return {
+          ok: false,
+          error: "this goose server does not advertise image prompt support",
+        };
+      }
 
       const steeringTurn = this.turn;
       let outcome: { kind?: string; messageId?: string };
       try {
         outcome = (await withDeadline(
-          this.opts.client.steer(this.backendSessionId, runId, text),
+          images
+            ? this.opts.client.steer(this.backendSessionId, runId, text, { images })
+            : this.opts.client.steer(this.backendSessionId, runId, text),
           NON_TURN_TIMEOUT_MS,
           "steer",
         )) as { kind?: string; messageId?: string };
@@ -853,10 +881,16 @@ export class GooseSessionRunner {
               text,
               "your message reached goose too late for the turn it was added to; queued",
               origin,
+              images,
             );
           }
           this.pruneSentSteers();
-          this.sentSteers.set(messageId, { commandId, text, createdAt: Date.now() });
+          this.sentSteers.set(messageId, {
+            commandId,
+            text,
+            ...(images ? { images } : {}),
+            createdAt: Date.now(),
+          });
         }
         return { ok: true, meta: { mode: "steered", runId } };
       }
@@ -867,21 +901,27 @@ export class GooseSessionRunner {
       });
       this.clearTurn();
       if (this.queue.length > 0) {
-        return this.enqueue(commandId, text, undefined, origin);
+        return this.enqueue(commandId, text, undefined, origin, images);
       }
     }
 
     // 3d. no turn of ours but queue non-empty -> enqueue (order).
     if (this.queue.length > 0) {
-      return this.enqueue(commandId, text, undefined, origin);
+      return this.enqueue(commandId, text, undefined, origin, images);
     }
 
     // 3e. otherwise ensureConnected + startTurn as today.
     await this.ensureConnected();
-    if (this.turn || this.queue.length > 0) {
-      return this.enqueue(commandId, text, undefined, origin);
+    if (images && this.opts.client.supportsImages === false) {
+      return {
+        ok: false,
+        error: "this goose server does not advertise image prompt support",
+      };
     }
-    return this.startTurn(commandId, text, { origin });
+    if (this.turn || this.queue.length > 0) {
+      return this.enqueue(commandId, text, undefined, origin, images);
+    }
+    return this.startTurn(commandId, text, { origin, images });
   }
 
   private async enqueue(
@@ -889,6 +929,7 @@ export class GooseSessionRunner {
     text: string,
     customMessage?: string,
     origin?: GooseTurnOrigin,
+    images?: readonly GooseImageContent[],
   ): Promise<DeliverOutcome> {
     const resolvedOrigin = resolveTurnOrigin(commandId, origin);
     if (this.opts.inflight) {
@@ -902,7 +943,13 @@ export class GooseSessionRunner {
       });
     }
 
-    this.queue.push({ commandId, text, queuedNoticeSent: true, origin: resolvedOrigin });
+    this.queue.push({
+      commandId,
+      text,
+      ...(images ? { images } : {}),
+      queuedNoticeSent: true,
+      origin: resolvedOrigin,
+    });
 
     if (resolvedOrigin !== "swarm") {
       const message = customMessage ?? QUEUED_NOTICE_MESSAGE;
@@ -980,7 +1027,11 @@ export class GooseSessionRunner {
       this.queue.shift();
 
       try {
-        this.startTurn(item.commandId, item.text, { fromQueue: true, origin: item.origin });
+        this.startTurn(item.commandId, item.text, {
+          fromQueue: true,
+          origin: item.origin,
+          images: item.images,
+        });
       } catch (err) {
         this.queue.unshift(item);
         this.log("goose runner: startTurn failed during drain", {
@@ -1041,8 +1092,13 @@ export class GooseSessionRunner {
   private startTurn(
     commandId: string,
     text: string,
-    options?: { fromQueue?: boolean; origin?: GooseTurnOrigin },
+    options?: {
+      fromQueue?: boolean;
+      origin?: GooseTurnOrigin;
+      images?: readonly GooseImageContent[];
+    },
   ): DeliverOutcome {
+    const images = options?.images && options.images.length > 0 ? options.images : undefined;
     this.pruneSentSteers();
     this.clearIdleSocketTimer();
     this.clearDrainFallbackTimer();
@@ -1083,13 +1139,16 @@ export class GooseSessionRunner {
 
     this.lastSettled = turn.settled = (async () => {
       try {
-        const outcome = await this.opts.client.prompt(this.backendSessionId, text, { clientReqId: commandId });
-        await this.onPromptOutcome(turn, text, outcome);
+        const outcome = await this.opts.client.prompt(this.backendSessionId, text, {
+          clientReqId: commandId,
+          ...(images ? { images } : {}),
+        });
+        await this.onPromptOutcome(turn, text, outcome, images);
       } catch (err) {
         if (err instanceof DisconnectedDuringTurn && this.opts.client.isHonk) {
           this.connected = false;
           const budgetMs = this.opts.honkReconnectBudgetMs ?? DEFAULT_HONK_RECONNECT_BUDGET_MS;
-          await this.reconnectAndResend(turn, text, err, budgetMs);
+          await this.reconnectAndResend(turn, text, err, budgetMs, images);
           return;
         }
         await this.finishTurn(turn, undefined, err);
@@ -1115,6 +1174,7 @@ export class GooseSessionRunner {
     text: string,
     cause: unknown,
     budgetMs: number,
+    images?: readonly GooseImageContent[],
   ): Promise<void> {
     if (this.closed || turn.abandoned || turn.cancelRequested) {
       await this.finishTurn(turn, undefined, cause);
@@ -1217,17 +1277,23 @@ export class GooseSessionRunner {
         // reattach: this resend is on a new socket, so ask honkd to replay the
         // session first and let the replay confirm whose run it rejoins
         // (bead eng-agent-platform-555.26).
-        const promptOpts: { clientReqId: string; resumeOnly?: boolean; reattach: boolean } = {
+        const promptOpts: {
+          clientReqId: string;
+          resumeOnly?: boolean;
+          reattach: boolean;
+          images?: readonly GooseImageContent[];
+        } = {
           clientReqId: turn.commandId,
           ...(turn.recovered ? { resumeOnly: true } : {}),
           reattach: true,
+          ...(images ? { images } : {}),
         };
         const outcome = await this.opts.client.prompt(this.backendSessionId, text, promptOpts);
         if (this.closed || turn.abandoned || turn.cancelRequested) {
           await this.finishTurn(turn, undefined, cause);
           return;
         }
-        await this.onPromptOutcome(turn, text, outcome);
+        await this.onPromptOutcome(turn, text, outcome, images);
         return;
       } catch (resendErr) {
         if (this.closed || turn.abandoned || turn.cancelRequested) {
@@ -1294,7 +1360,12 @@ export class GooseSessionRunner {
    * whoever started it, never to us, so a message steered into it gets no
    * notification here.
    */
-  private async onPromptOutcome(turn: Turn, text: string, outcome: unknown): Promise<void> {
+  private async onPromptOutcome(
+    turn: Turn,
+    text: string,
+    outcome: unknown,
+    images?: readonly GooseImageContent[],
+  ): Promise<void> {
     const kind = (outcome as { kind?: string } | undefined)?.kind;
     if (kind === "unknown-request") {
       this.log("honkd reported unknown client_req_id for recovery prompt", {
@@ -1405,7 +1476,13 @@ export class GooseSessionRunner {
           this.clearTurn();
         }
         const alreadyNoticeSent = turn.queuedNoticeSent ?? false;
-        this.queue.unshift({ commandId: turn.commandId, text, queuedNoticeSent: true, origin: turn.origin });
+        this.queue.unshift({
+          commandId: turn.commandId,
+          text,
+          ...(images ? { images } : {}),
+          queuedNoticeSent: true,
+          origin: turn.origin,
+        });
         this.armDrainFallbackTimer();
 
         if (!alreadyNoticeSent && turn.origin !== "swarm") {
@@ -1438,7 +1515,9 @@ export class GooseSessionRunner {
         // unbounded await here leaves `this.turn` set forever -- the same wedge
         // through a different door.
         const steered = (await withDeadline(
-          this.opts.client.steer(this.backendSessionId, runId ?? "", text),
+          images
+            ? this.opts.client.steer(this.backendSessionId, runId ?? "", text, { images })
+            : this.opts.client.steer(this.backendSessionId, runId ?? "", text),
           NON_TURN_TIMEOUT_MS,
           "steer",
         )) as { kind?: string };
