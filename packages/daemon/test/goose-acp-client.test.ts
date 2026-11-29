@@ -3905,3 +3905,94 @@ describe("_honk/quote notes forwarding", () => {
     expect((peer.lastOf("_honk/quote")!.params as Record<string, unknown>).notes).toBeUndefined();
   });
 });
+
+describe("ACP image prompt blocks", () => {
+  it("sends image blocks alongside text in session/prompt", async () => {
+    const peer = new FakePeer();
+    peer.onRequest = (msg) => {
+      if (msg.method === "initialize") {
+        peer.reply(msg.id, {
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: { image: true } },
+        });
+      } else if (msg.method === "session/prompt") {
+        peer.reply(msg.id, { stopReason: "end_turn" });
+      }
+    };
+    const client = new GooseAcpClient({ url: "ws://fake/acp", transportFactory: () => peer, log: () => {} });
+    await client.connect();
+    expect(client.supportsImages).toBe(true);
+
+    const outcome = await client.prompt("sess-1", "what is this?", {
+      images: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+    });
+    expect(outcome).toMatchObject({ kind: "receipt", stopReason: "end_turn" });
+    expect((peer.lastOf("session/prompt")!.params as Record<string, unknown>).prompt).toEqual([
+      { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      { type: "text", text: "what is this?" },
+    ]);
+  });
+
+  it("omits empty text block when images are present, and keeps text-only shape when no images", async () => {
+    const peer = new FakePeer();
+    peer.onRequest = (msg) => {
+      if (msg.method === "initialize") {
+        peer.reply(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "session/prompt") {
+        peer.reply(msg.id, { stopReason: "end_turn" });
+      }
+    };
+    const client = new GooseAcpClient({ url: "ws://fake/acp", transportFactory: () => peer, log: () => {} });
+    await client.connect();
+    expect(client.supportsImages).toBe(true);
+
+    await client.prompt("sess-1", "", {
+      images: [{ type: "image", data: "AAAA", mimeType: "image/jpeg" }],
+    });
+    expect((peer.lastOf("session/prompt")!.params as Record<string, unknown>).prompt).toEqual([
+      { type: "image", data: "AAAA", mimeType: "image/jpeg" },
+    ]);
+
+    await client.prompt("sess-1", "plain");
+    expect((peer.lastOf("session/prompt")!.params as Record<string, unknown>).prompt).toEqual([
+      { type: "text", text: "plain" },
+    ]);
+  });
+
+  it("sends image blocks in _goose/unstable/session/steer", async () => {
+    const peer = new FakePeer();
+    peer.onRequest = (msg) => {
+      if (msg.method === "initialize") {
+        peer.reply(msg.id, { protocolVersion: 1 });
+      } else if (msg.method === "_goose/unstable/session/steer") {
+        peer.reply(msg.id, { runId: "run_1", messageId: "m1" });
+      }
+    };
+    const client = new GooseAcpClient({ url: "ws://fake/acp", transportFactory: () => peer, log: () => {} });
+    await client.connect();
+
+    const outcome = await client.steer("sess-1", "run_1", "also look here", {
+      images: [{ type: "image", data: "R0lGODlh", mimeType: "image/gif" }],
+    });
+    expect(outcome).toEqual({ kind: "steered", runId: "run_1", messageId: "m1" });
+    expect((peer.lastOf("_goose/unstable/session/steer")!.params as Record<string, unknown>).prompt).toEqual([
+      { type: "image", data: "R0lGODlh", mimeType: "image/gif" },
+      { type: "text", text: "also look here" },
+    ]);
+  });
+
+  it("reports supportsImages false when initialize explicitly sets promptCapabilities.image to false", async () => {
+    const peer = new FakePeer();
+    peer.onRequest = (msg) => {
+      if (msg.method === "initialize") {
+        peer.reply(msg.id, {
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: { image: false } },
+        });
+      }
+    };
+    const client = new GooseAcpClient({ url: "ws://fake/acp", transportFactory: () => peer, log: () => {} });
+    await client.connect();
+    expect(client.supportsImages).toBe(false);
+  });
+});
