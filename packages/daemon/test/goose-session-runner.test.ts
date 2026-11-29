@@ -3776,5 +3776,29 @@ describe("GooseSessionRunner session title", () => {
       expect(res.error).toMatch(/image/i);
       expect(client.prompts).toEqual([]);
     });
+
+    it("annotates persisted queued inflight promptText when images cannot survive a daemon restart, while keeping live prompt text clean", async () => {
+      const inflight = new FakeInflightStore();
+      const { runner, client } = makeRunner({ inflight });
+      client.ownership = "pending";
+
+      await runner.deliver("c1", "first");
+      await runner.deliver("c2", "check this screenshot", { images: [sampleImage] });
+
+      const queuedRow = inflight.get("c2");
+      expect(queuedRow?.state).toBe("queued");
+      expect(queuedRow?.promptText).toContain("check this screenshot");
+      expect(queuedRow?.promptText).toMatch(/image was attached.*could not be delivered/i);
+
+      // Live drain (no restart) still sends the clean text + image
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(client.prompts).toEqual(["first", "check this screenshot"]);
+      expect(client.promptOptions[1]?.images).toEqual([sampleImage]);
+      client.finishTurn("end_turn");
+      await runner.settled();
+    });
   });
 });

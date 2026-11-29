@@ -279,6 +279,18 @@ export function resolveTurnOrigin(commandId: string, origin?: GooseTurnOrigin): 
   return commandId.startsWith("swarm:") ? "swarm" : "chat";
 }
 
+/**
+ * Image bytes are not persisted in `goose_inflight_turns`; if pigeon restarts
+ * before a queued item is sent (or after a busy requeue), recovery replays
+ * `promptText` without the image. Annotate the persisted copy so neither goose
+ * nor the human mistakes it for a delivered image. Live prompts and `sent`
+ * `resume_only` reattachments are unaffected.
+ */
+function persistedPromptText(text: string, images?: readonly GooseImageContent[]): string {
+  if (!images || images.length === 0) return text;
+  return `${text}\n\n(An image was attached but could not be delivered after a pigeon restart. Please ask the user to send it again.)`;
+}
+
 export interface QueuedItem {
   commandId: string;
   text: string;
@@ -938,7 +950,7 @@ export class GooseSessionRunner {
         sessionId: this.sessionId,
         backendSessionId: this.backendSessionId,
         isHonk: this.isHonk,
-        promptText: text,
+        promptText: persistedPromptText(text, images),
         state: "queued",
       });
     }
@@ -1112,7 +1124,7 @@ export class GooseSessionRunner {
           sessionId: this.sessionId,
           backendSessionId: this.backendSessionId,
           isHonk: this.isHonk,
-          promptText: text,
+          promptText: persistedPromptText(text, images),
           state: "sent",
         });
       }

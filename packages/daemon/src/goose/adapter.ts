@@ -42,12 +42,13 @@ import { classifyReachability, type Reachability } from "./preflight.js";
 import type { GooseSessionRunner } from "./session-runner.js";
 
 /**
- * Per-image decoded byte limit for goose ACP prompts (5 MiB decoded, ~6.67 MiB
- * base64). Sits at Anthropic's 5 MB image cap and well below honkd's 16 MiB
- * default WebSocket frame limit. Large Slack photos (>1568px) are already
+ * Per-image base64 size limit for goose ACP prompts: 5 MiB base64 (~3.75 MiB
+ * decoded). Matches Anthropic's 5 MB base64 image limit (and Bedrock's 3.75 MB
+ * decoded limit) so goose never persists an oversized image that the provider
+ * rejects on every subsequent turn. Large Slack photos (>1568px) are already
  * thumbnailed by the worker's `pickSlackFile` before reaching the daemon.
  */
-export const MAX_GOOSE_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_GOOSE_IMAGE_BASE64_BYTES = 5 * 1024 * 1024;
 
 export const SUPPORTED_GOOSE_IMAGE_MIMES: ReadonlySet<string> = new Set([
   "image/png",
@@ -58,12 +59,64 @@ export const SUPPORTED_GOOSE_IMAGE_MIMES: ReadonlySet<string> = new Set([
 
 const BASE64_DATA_URL = /^data:[^;,]+(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/;
 
+/**
+ * Sniffs the actual image format from the leading magic bytes of a base64
+ * payload. Anthropic rejects images whose declared media type disagrees with
+ * the bytes (e.g. a Slack WebP thumbnail labelled JPEG, or an HTML error page
+ * saved under an image extension).
+ */
+function sniffImageMime(base64: string): string | null {
+  // 16 base64 chars decode to 12 bytes, enough for PNG (8), JPEG (3), GIF (6), WebP (12).
+  const head = Buffer.from(base64.slice(0, 16), "base64");
+  if (
+    head.length >= 8 &&
+    head[0] === 0x89 &&
+    head[1] === 0x50 &&
+    head[2] === 0x4e &&
+    head[3] === 0x47 &&
+    head[4] === 0x0d &&
+    head[5] === 0x0a &&
+    head[6] === 0x1a &&
+    head[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    head.length >= 6 &&
+    head[0] === 0x47 &&
+    head[1] === 0x49 &&
+    head[2] === 0x46 &&
+    head[3] === 0x38 &&
+    (head[4] === 0x37 || head[4] === 0x39) &&
+    head[5] === 0x61
+  ) {
+    return "image/gif";
+  }
+  if (
+    head.length >= 12 &&
+    head[0] === 0x52 &&
+    head[1] === 0x49 &&
+    head[2] === 0x46 &&
+    head[3] === 0x46 &&
+    head[8] === 0x57 &&
+    head[9] === 0x45 &&
+    head[10] === 0x42 &&
+    head[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
 export function parseGooseImageMedia(
   media: NonNullable<CommandDeliveryContext["media"]>,
 ): { ok: true; image: GooseImageContent } | { ok: false; error: string } {
   const rawMime = media.mime.split(";")[0]?.trim().toLowerCase() ?? "";
-  const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
-  if (!SUPPORTED_GOOSE_IMAGE_MIMES.has(mimeType)) {
+  const declaredMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+  if (!SUPPORTED_GOOSE_IMAGE_MIMES.has(declaredMime)) {
     return {
       ok: false,
       error: `unsupported file type for goose sessions (${media.mime}): only PNG, JPEG, GIF, and WebP images are supported`,
@@ -90,16 +143,23 @@ export function parseGooseImageMedia(
       error: "image attachment is empty",
     };
   }
-  if (decodedBytes > MAX_GOOSE_IMAGE_BYTES) {
-    const mb = (decodedBytes / (1024 * 1024)).toFixed(1);
+  if (base64.length > MAX_GOOSE_IMAGE_BASE64_BYTES) {
+    const mb = (decodedBytes / (1024 * 1024)).toFixed(2);
     return {
       ok: false,
-      error: `image is too large for goose sessions (${mb} MB, max 5 MB)`,
+      error: `image is too large for goose sessions (${mb} MB, max 3.75 MB / 5 MB base64)`,
+    };
+  }
+  const sniffedMime = sniffImageMime(base64);
+  if (!sniffedMime) {
+    return {
+      ok: false,
+      error: "image attachment is not a valid PNG, JPEG, GIF, or WebP image",
     };
   }
   return {
     ok: true,
-    image: { type: "image", data: base64, mimeType },
+    image: { type: "image", data: base64, mimeType: sniffedMime },
   };
 }
 
