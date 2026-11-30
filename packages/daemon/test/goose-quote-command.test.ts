@@ -1359,4 +1359,348 @@ describe("createQuoteHandler", () => {
       error: "sqlite busy",
     });
   });
+
+  it("shows exact skippedSinceLastPrompt hint for partial-unmatched and zero-matched trimmed quotes, with singular/plural grammar", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    let skipped = 8;
+    let prefill: string | null = "matched answer";
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockImplementation(async () => ({
+          summary: "# kept 3 of 10 lines from 1 of 3 replies",
+          replies: [
+            {
+              header: "# 11-30 12:00 · ask",
+              passages: [["ship v2?"]],
+              prefills: [prefill],
+              inProgress: false,
+            },
+          ],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: "claude-opus-5-5",
+          unmatchedNotes: ["note about reply 4"],
+          skippedSinceLastPrompt: skipped,
+        })),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    // Partial unmatched + plural skipped
+    await handler(
+      makeMessage({
+        commandId: "cmd_skipped_partial",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "ship v2\nnote about reply 4" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const partialBody = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(partialBody).toContain(
+      "8 earlier replies since your last message were not searched; try /quote",
+    );
+    expect(partialBody).not.toContain("None of your notes matched inside the last");
+    expect(logs.find((l) => l.msg === "completed")?.args[0]).toMatchObject({
+      commandId: "cmd_skipped_partial",
+      skippedSinceLastPrompt: 8,
+      skippedRangeHint: true,
+      zeroNotesMatchedInLastN: false,
+      prefilled: 1,
+      unmatched: 1,
+    });
+
+    // Zero matched + singular skipped (1)
+    skipped = 1;
+    prefill = null;
+    await handler(
+      makeMessage({
+        commandId: "cmd_skipped_singular",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note about reply 4" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const singularBody = JSON.parse(outbox[2]!.payload).messages[0].text as string;
+    expect(singularBody).toContain(
+      "1 earlier reply since your last message was not searched; try /quote",
+    );
+    expect(singularBody).not.toContain("None of your notes matched inside the last");
+    const completedLogs = logs.filter((l) => l.msg === "completed");
+    expect(completedLogs[1]?.args[0]).toMatchObject({
+      commandId: "cmd_skipped_singular",
+      skippedSinceLastPrompt: 1,
+      skippedRangeHint: true,
+      zeroNotesMatchedInLastN: false,
+      prefilled: 0,
+      unmatched: 1,
+    });
+  });
+
+  it("shows exact skippedSinceLastPrompt hint on nothing_kept and non-last picks", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockResolvedValue({
+          summary: null,
+          replies: [],
+          notices: [],
+          warnings: [],
+          empty: "nothing_kept" as const,
+          model: "claude-opus-5-5",
+          unmatchedNotes: ["note about earlier reply"],
+          skippedSinceLastPrompt: 5,
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_skipped_nk",
+        metadata: { pick: { kind: "prev" }, full: false, notes: "note about earlier reply" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const body = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(body).toContain(
+      "5 earlier replies since your last message were not searched; try /quote",
+    );
+    expect(logs.find((l) => l.msg === "completed")?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: 5,
+      skippedRangeHint: true,
+      zeroNotesMatchedInLastN: false,
+    });
+  });
+
+  it("omits skippedSinceLastPrompt hint when no notes went unmatched, when untrimmed, or when skippedSinceLastPrompt is 0", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    let mode: "all_matched" | "no_notes" | "full" | "trim_failed" | "zero_skipped" = "all_matched";
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockImplementation(async () => {
+          if (mode === "all_matched") {
+            return {
+              summary: "# trimmed",
+              replies: [{ header: "# H", passages: [["p1"]], prefills: ["yes"], inProgress: false }],
+              notices: [],
+              warnings: [],
+              empty: null,
+              model: "claude-opus-5-5",
+              skippedSinceLastPrompt: 8,
+            };
+          }
+          if (mode === "no_notes") {
+            return {
+              summary: "# trimmed",
+              replies: [{ header: "# H", passages: [["p1"]], inProgress: false }],
+              notices: [],
+              warnings: [],
+              empty: null,
+              model: "claude-opus-5-5",
+              skippedSinceLastPrompt: 8,
+            };
+          }
+          if (mode === "full") {
+            return {
+              summary: null,
+              replies: [{ header: "# H", passages: [["p1"]], inProgress: false }],
+              notices: [],
+              warnings: [],
+              empty: null,
+              model: null,
+              unmatchedNotes: ["note A"],
+              skippedSinceLastPrompt: 8,
+            };
+          }
+          if (mode === "trim_failed") {
+            return {
+              summary: null,
+              replies: [{ header: "# H", passages: [["p1"]], inProgress: false }],
+              notices: [],
+              warnings: ["trim failed (503); quoted them all, untrimmed"],
+              empty: null,
+              model: "claude-opus-5-5",
+              unmatchedNotes: ["note A"],
+              skippedSinceLastPrompt: 8,
+            };
+          }
+          return {
+            summary: "# trimmed",
+            replies: [{ header: "# H", passages: [["p1"]], prefills: [null], inProgress: false }],
+            notices: [],
+            warnings: [],
+            empty: null,
+            model: "claude-opus-5-5",
+            unmatchedNotes: ["note A"],
+            skippedSinceLastPrompt: 0,
+          };
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    mode = "all_matched";
+    await handler(
+      makeMessage({
+        commandId: "cmd_all_matched",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "yes" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[0]!.payload).messages[0].text).not.toContain("not searched");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: 8,
+      skippedRangeHint: false,
+      zeroNotesMatchedInLastN: false,
+    });
+
+    mode = "no_notes";
+    await handler(
+      makeMessage({
+        commandId: "cmd_no_notes",
+        metadata: { pick: { kind: "last", n: 3 }, full: false },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[2]!.payload).messages[0].text).not.toContain("not searched");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: 8,
+      skippedRangeHint: false,
+      zeroNotesMatchedInLastN: false,
+    });
+
+    mode = "full";
+    await handler(
+      makeMessage({
+        commandId: "cmd_full_skipped",
+        metadata: { pick: { kind: "last", n: 3 }, full: true, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[4]!.payload).messages[0].text).not.toContain("not searched");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: 8,
+      skippedRangeHint: false,
+      zeroNotesMatchedInLastN: false,
+    });
+
+    mode = "trim_failed";
+    await handler(
+      makeMessage({
+        commandId: "cmd_trim_fail_skipped",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[6]!.payload).messages[0].text).not.toContain("not searched");
+
+    mode = "zero_skipped";
+    await handler(
+      makeMessage({
+        commandId: "cmd_zero_skipped",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const zeroSkippedBody = JSON.parse(outbox[8]!.payload).messages[0].text as string;
+    expect(zeroSkippedBody).not.toContain("not searched");
+    expect(zeroSkippedBody).not.toContain("None of your notes matched inside the last");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: 0,
+      skippedRangeHint: false,
+      zeroNotesMatchedInLastN: false,
+    });
+  });
+
+  it("falls back to #268 hint when skippedSinceLastPrompt is omitted and zero notes matched, but stays quiet on partial match", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    let prefill: string | null = "matched";
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockImplementation(async () => ({
+          summary: "# trimmed",
+          replies: [{ header: "# H", passages: [["p1"]], prefills: [prefill], inProgress: false }],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: "claude-opus-5-5",
+          unmatchedNotes: ["unmatched note"],
+          // skippedSinceLastPrompt omitted (older honkd, or 0 skipped on current honkd)
+        })),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    // Partial match with omitted skippedSinceLastPrompt: no hint at all.
+    await handler(
+      makeMessage({
+        commandId: "cmd_omitted_partial",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "matched\nunmatched note" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const partialBody = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(partialBody).not.toContain("not searched");
+    expect(partialBody).not.toContain("None of your notes matched inside the last");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: null,
+      skippedRangeHint: false,
+      zeroNotesMatchedInLastN: false,
+    });
+
+    // Zero match with omitted skippedSinceLastPrompt: #268 fallback fires.
+    prefill = null;
+    await handler(
+      makeMessage({
+        commandId: "cmd_omitted_zero",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "unmatched note" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const zeroBody = JSON.parse(outbox[2]!.payload).messages[0].text as string;
+    expect(zeroBody).toContain("None of your notes matched inside the last 3 replies");
+    expect(zeroBody).not.toContain("not searched");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: null,
+      skippedRangeHint: false,
+      zeroNotesMatchedInLastN: true,
+    });
+  });
 });

@@ -281,4 +281,63 @@ describe("isValidQuotePick and isValidQuoteMetadata", () => {
       }),
     ).toThrow(/unmatchedNotes/);
   });
+
+  it("parses optional skippedSinceLastPrompt and rejects invalid values", () => {
+    const withPositive = parseQuoteResult({
+      summary: "# trimmed",
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: "m",
+      skippedSinceLastPrompt: 8,
+    });
+    expect(withPositive.skippedSinceLastPrompt).toBe(8);
+
+    const withZero = parseQuoteResult({
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: null,
+      skippedSinceLastPrompt: 0,
+    });
+    expect(withZero.skippedSinceLastPrompt).toBe(0);
+
+    const withNull = parseQuoteResult({
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: null,
+      skippedSinceLastPrompt: null,
+    });
+    expect(withNull.skippedSinceLastPrompt).toBeUndefined();
+
+    const omitted = parseQuoteResult({
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: null,
+    });
+    expect(omitted.skippedSinceLastPrompt).toBeUndefined();
+
+    for (const bad of [-1, 1.5, "8", Number.NaN, Number.POSITIVE_INFINITY, {}]) {
+      expect(() =>
+        parseQuoteResult({
+          summary: null,
+          replies: [],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: null,
+          skippedSinceLastPrompt: bad,
+        }),
+      ).toThrow(/skippedSinceLastPrompt/);
+    }
+  });
 });

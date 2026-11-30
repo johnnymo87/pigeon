@@ -34,6 +34,7 @@ export interface QuoteResult {
   empty: null | QuoteEmptyReason;
   model: string | null;
   unmatchedNotes?: string[];
+  skippedSinceLastPrompt?: number;
 }
 
 export interface StoredQuotePassage {
@@ -128,6 +129,20 @@ export function parseQuoteResult(raw: unknown): QuoteResult {
     }
   }
 
+  let skippedSinceLastPrompt: number | undefined;
+  if (obj.skippedSinceLastPrompt !== undefined && obj.skippedSinceLastPrompt !== null) {
+    if (
+      typeof obj.skippedSinceLastPrompt !== "number" ||
+      !Number.isInteger(obj.skippedSinceLastPrompt) ||
+      obj.skippedSinceLastPrompt < 0
+    ) {
+      throw new Error(
+        "malformed _honk/quote result: skippedSinceLastPrompt must be a non-negative integer",
+      );
+    }
+    skippedSinceLastPrompt = obj.skippedSinceLastPrompt;
+  }
+
   if (!Array.isArray(obj.replies)) {
     throw new Error("malformed _honk/quote result: replies must be an array");
   }
@@ -188,5 +203,6 @@ export function parseQuoteResult(raw: unknown): QuoteResult {
     empty: (obj.empty as QuoteEmptyReason | undefined) || null,
     model: typeof obj.model === "string" ? obj.model : null,
     ...(unmatchedNotes !== undefined ? { unmatchedNotes } : {}),
+    ...(skippedSinceLastPrompt !== undefined ? { skippedSinceLastPrompt } : {}),
   };
 }
