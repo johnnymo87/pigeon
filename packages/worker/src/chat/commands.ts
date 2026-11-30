@@ -27,7 +27,8 @@ export type SessionCommandType =
 export type QuotePick =
   | { kind: "since" }
   | { kind: "prev" }
-  | { kind: "last"; n: number };
+  | { kind: "last"; n: number }
+  | { kind: "more" };
 
 export function quotePickLabel(pick: QuotePick, full: boolean): string {
   let text: string;
@@ -40,6 +41,9 @@ export function quotePickLabel(pick: QuotePick, full: boolean): string {
       break;
     case "last":
       text = `last ${pick.n}`;
+      break;
+    case "more":
+      text = "more since last /quote";
       break;
   }
   return full ? `${text} (full)` : text;
@@ -73,7 +77,7 @@ export const SESSION_COMMAND_USAGE_TEXT = [
   "/compact [<session-id>]",
   "/mcp [<session-id>] list | enable <server> | disable <server>",
   "/model [<session-id>] [<provider/model>]",
-  "/quote [<session-id>] [N|prev|full] [<notes>]",
+  "/quote [<session-id>] [N|prev|more|full] [<notes>]",
 ].join("\n");
 
 /** Command names whose malformed forms answer with usage (`/killall` is not one of them). */
@@ -169,7 +173,7 @@ function parseQuoteCommand(text: string): ChatCommand | null {
   if (sep1 === "bare") return null;
   if (sep1 !== null) return finish(sep1.notes);
 
-  // 2. Optional `full` / `all` (only consumed when followed by end, newline, `--`/`—`, `prev`, or integer)
+  // 2. Optional `full` / `all` (only consumed when followed by end, newline, `--`/`—`, `prev`, `more`, or integer)
   const tokFull = peekFirstLineToken(rest);
   if (tokFull && (tokFull.token === "full" || tokFull.token === "all")) {
     const afterHoriz = tokFull.afterToken.replace(/^[ \t]+/, "");
@@ -181,6 +185,7 @@ function parseQuoteCommand(text: string): ChatCommand | null {
       QUOTE_SEP_RE.test(afterHoriz) ||
       (nextTok !== null &&
         (nextTok.token === "prev" ||
+          nextTok.token === "more" ||
           isValidQuoteN(nextTok.token) !== null ||
           (/^-?\d+$/.test(nextTok.token) && nextTok.afterToken.trim() === "")));
     if (shouldConsumeFull) {
@@ -197,12 +202,31 @@ function parseQuoteCommand(text: string): ChatCommand | null {
   if (sep2 === "bare") return null;
   if (sep2 !== null) return finish(sep2.notes);
 
-  // 3. Optional `prev` or `N` (1..1000)
+  // 3. Optional `prev`, `more`, or `N` (1..1000)
   const tokPick = peekFirstLineToken(rest);
   if (tokPick) {
     if (tokPick.token === "prev") {
       pick = { kind: "prev" };
       rest = tokPick.afterToken.replace(/^[ \t]+/, "");
+    } else if (tokPick.token === "more") {
+      pick = { kind: "more" };
+      rest = tokPick.afterToken.replace(/^[ \t]+/, "");
+      // Also accept `/quote more full` / `/quote more all` (matching honk chat `:quote more full`).
+      if (!full) {
+        const trailingFull = peekFirstLineToken(rest);
+        if (trailingFull && (trailingFull.token === "full" || trailingFull.token === "all")) {
+          const afterTrailing = trailingFull.afterToken.replace(/^[ \t]+/, "");
+          if (
+            afterTrailing.length === 0 ||
+            afterTrailing.startsWith("\n") ||
+            afterTrailing.startsWith("\r") ||
+            QUOTE_SEP_RE.test(afterTrailing)
+          ) {
+            full = true;
+            rest = afterTrailing;
+          }
+        }
+      }
     } else if (/^-?\d+$/.test(tokPick.token)) {
       const n = isValidQuoteN(tokPick.token);
       if (n !== null) {

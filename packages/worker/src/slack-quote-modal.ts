@@ -5,6 +5,7 @@ export interface SlackView {
   type: string;
   callback_id: string;
   private_metadata: string;
+  notify_on_close?: boolean;
   title: { type: string; text: string };
   submit?: { type: string; text: string };
   close?: { type: string; text: string };
@@ -17,12 +18,16 @@ export type SlackModalBlock =
       type: "input";
       block_id: string;
       optional: boolean;
+      dispatch_action?: boolean;
       label: { type: "plain_text"; text: string };
       element: {
         type: "plain_text_input";
         action_id: string;
         multiline: boolean;
         initial_value?: string;
+        dispatch_action_config?: {
+          trigger_actions_on: Array<"on_enter_pressed" | "on_character_entered">;
+        };
       };
     }
   | { type: "context"; elements: Array<{ type: "mrkdwn"; text: string }> };
@@ -180,6 +185,10 @@ export function buildAnswerModal(
       }
     }
 
+    const draftLabel =
+      passage.prefillSource === "draft"
+        ? `Your answer to [${i}] (saved draft)`
+        : `Your answer to [${i}] (draft from notes)`;
     const passageBlocks: SlackModalBlock[] = [
       ...sectionTexts.map((text) => ({
         type: "section" as const,
@@ -189,14 +198,16 @@ export function buildAnswerModal(
         type: "input" as const,
         block_id: `a${i}`,
         optional: true,
+        dispatch_action: true,
         label: {
           type: "plain_text" as const,
-          text: hasPrefill ? `Your answer to [${i}] (draft from notes)` : `Your answer to [${i}]`,
+          text: hasPrefill ? draftLabel : `Your answer to [${i}]`,
         },
         element: {
           type: "plain_text_input" as const,
           action_id: "answer",
           multiline: true,
+          dispatch_action_config: { trigger_actions_on: ["on_character_entered"] },
           ...(initialValue !== undefined ? { initial_value: initialValue } : {}),
         },
       },
@@ -232,6 +243,7 @@ export function buildAnswerModal(
       type: "input",
       block_id: generalBlockId(bIdx),
       optional: true,
+      dispatch_action: true,
       label: {
         type: "plain_text",
         text:
@@ -243,6 +255,7 @@ export function buildAnswerModal(
         type: "plain_text_input",
         action_id: "answer",
         multiline: true,
+        dispatch_action_config: { trigger_actions_on: ["on_character_entered"] },
         initial_value: box,
       },
     }));
@@ -296,6 +309,7 @@ export function buildAnswerModal(
     type: "modal",
     callback_id: "quote_answer",
     private_metadata: JSON.stringify({ quoteId, channelId }),
+    notify_on_close: true,
     title: { type: "plain_text", text: "Answer quote" },
     submit: { type: "plain_text", text: "Send" },
     close: { type: "plain_text", text: "Cancel" },

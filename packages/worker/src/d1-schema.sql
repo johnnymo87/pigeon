@@ -236,4 +236,17 @@ CREATE TABLE IF NOT EXISTS slack_quotes (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_slack_quotes_created ON slack_quotes(created_at);
+CREATE INDEX IF NOT EXISTS idx_slack_quotes_session ON slack_quotes(session_id, created_at);
+
+-- Saved drafts and submission state for /quote Answer modals (pigeon-woy2). Kept 7 days, swept hourly.
+-- Deliberately has no secondary index on updated_at: the table is small and omitting the index
+-- halves D1 row writes on live modal draft saves (Free plan 100k rows/day cap).
+CREATE TABLE IF NOT EXISTS slack_quote_drafts (
+  quote_id TEXT PRIMARY KEY,
+  draft_json TEXT,
+  submitted_at INTEGER,
+  superseded_by TEXT,
+  action_ts TEXT,
+  updated_at INTEGER NOT NULL
+);
 

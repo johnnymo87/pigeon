@@ -56,7 +56,7 @@ export function capSinglePassage(
 
 /**
  * Renders the pick label for /quote status:
- * "since your last message" | "since your previous message" | "last N" (+ " (full)").
+ * "since your last message" | "since your previous message" | "last N" | "more" (+ " (full)").
  */
 export function pickLabel(pick: QuotePick, full: boolean): string {
   let label: string;
@@ -69,6 +69,9 @@ export function pickLabel(pick: QuotePick, full: boolean): string {
       break;
     case "last":
       label = `last ${pick.n}`;
+      break;
+    case "after":
+      label = "more";
       break;
   }
   return full ? `${label} (full)` : label;
@@ -211,7 +214,11 @@ export function selectBodyPassages(
 /**
  * Formats a single line for empty results, prefixed with warnings and notices if present.
  */
-export function emptyText(result: QuoteResult, _pickLabel?: string): string {
+export function emptyText(
+  result: QuoteResult,
+  _pickLabel?: string,
+  pick?: QuotePick,
+): string {
   const lines: string[] = [];
   for (const w of result.warnings) {
     lines.push(w.startsWith("⚠️") ? w : `⚠️ ${w}`);
@@ -220,13 +227,21 @@ export function emptyText(result: QuoteResult, _pickLabel?: string): string {
     lines.push(n.startsWith("ℹ️") ? n : `ℹ️ ${n}`);
   }
 
+  const isAfter = pick?.kind === "after";
+  if (isAfter && result.empty === "nothing_since" && result.notices.length > 0) {
+    return lines.join("\n");
+  }
   let reason: string;
   switch (result.empty) {
     case "nothing_since":
-      reason = "Nothing has replied since your last message. Try /quote 3 or /quote prev.";
+      reason = isAfter
+        ? "No new replies since your last /quote."
+        : "Nothing has replied since your last message. Try /quote 3 or /quote prev.";
       break;
     case "nothing_kept":
-      reason = "The trim found nothing that needs you (/quote full shows everything).";
+      reason = isAfter
+        ? "The trim found nothing new that needs you (/quote more full shows everything)."
+        : "The trim found nothing that needs you (/quote full shows everything).";
       break;
     case "never_spoke":
       reason = "No messages from you found in this session. Try /quote 3.";
@@ -238,7 +253,7 @@ export function emptyText(result: QuoteResult, _pickLabel?: string): string {
       reason = "No replies found in this session.";
       break;
     default:
-      reason = "No replies to quote.";
+      reason = isAfter ? "No new replies since your last /quote." : "No replies to quote.";
       break;
   }
   lines.push(reason);

@@ -1,4 +1,5 @@
 import { GOOSE_BACKEND_KIND } from "./backend-kind";
+import { GooseProtocolError } from "./acp-client";
 import { backendSessionIdOf, type SessionRecord } from "../storage/types";
 import { coordinatorProgramOf } from "../tag-key";
 import { displayName } from "../notification-service";
@@ -65,7 +66,15 @@ function withPreservedNotes(text: string, notes: string | undefined): string {
 }
 
 function formatPick(pick: QuotePick): string {
-  return pick.kind === "last" ? `last:${pick.n}` : pick.kind;
+  if (pick.kind === "last") return `last:${pick.n}`;
+  if (pick.kind === "after") return pick.inclusive ? "after:inclusive" : "after";
+  return pick.kind;
+}
+
+function isUnsupportedAfterError(pick: QuotePick, err: unknown): boolean {
+  if (pick.kind !== "after") return false;
+  if (!(err instanceof GooseProtocolError) || err.code !== -32602) return false;
+  return /after|unknown variant|pick/i.test(err.message);
 }
 
 function countNonEmptyLines(notes: string | undefined): number {
@@ -91,6 +100,10 @@ export function createQuoteHandler(
     const pick = msg.metadata!.pick;
     const pickStr = formatPick(pick);
     const full = msg.metadata!.full;
+    const parentQuoteId =
+      typeof msg.metadata!.parentQuoteId === "string" && msg.metadata!.parentQuoteId.length > 0
+        ? msg.metadata!.parentQuoteId
+        : undefined;
     const notes =
       typeof msg.metadata!.notes === "string" && msg.metadata!.notes.trim() !== ""
         ? msg.metadata!.notes.trim()
@@ -232,6 +245,15 @@ export function createQuoteHandler(
           msg,
           deps,
         );
+      } else if (isUnsupportedAfterError(pick, err)) {
+        await sendReply(
+          withPreservedNotes(
+            `honkd on ${deps.machineId} does not support /quote more yet (needs honk-9qf.31.11).`,
+            notes,
+          ),
+          msg,
+          deps,
+        );
       } else {
         await sendReply(withPreservedNotes(`/quote failed: ${errMsg}`, notes), msg, deps);
       }
@@ -312,6 +334,15 @@ export function createQuoteHandler(
       };
     }
 
+    const lastReplyId =
+      effectiveResult.lastReplyId ?? (pick.kind === "after" ? pick.id : undefined);
+    const lastReplyInProgress =
+      effectiveResult.replies.length > 0
+        ? effectiveResult.replies[effectiveResult.replies.length - 1]!.inProgress
+        : pick.kind === "after"
+          ? Boolean(pick.inclusive)
+          : false;
+
     const flattened = flattenPassages(effectiveResult);
     const nowTime = nowFn();
     const elapsedMs = Math.max(0, nowTime - startedAt);
@@ -322,6 +353,8 @@ export function createQuoteHandler(
       pick: pickStr,
       full,
       ...(tag ? { tag } : {}),
+      ...(parentQuoteId ? { parentQuoteId } : {}),
+      hasLastReplyId: Boolean(lastReplyId),
       elapsedMs,
       rpcMs,
       model: effectiveResult.model,
@@ -340,7 +373,7 @@ export function createQuoteHandler(
 
     if (effectiveResult.empty || flattened.length === 0) {
       if (effectiveUnmatched.length === 0) {
-        await sendReply(emptyText(effectiveResult, pLabel), msg, deps);
+        await sendReply(emptyText(effectiveResult, pLabel, pick), msg, deps);
         log("completed", {
           ...baseCompletedLog,
           outcome: "empty_reply",
@@ -353,7 +386,7 @@ export function createQuoteHandler(
         return;
       }
 
-      const emptyBodyText = `${emptyText(effectiveResult, pLabel)}\n\n${formatUnmatchedNotesPlain(effectiveUnmatched)}`;
+      const emptyBodyText = `${emptyText(effectiveResult, pLabel, pick)}\n\n${formatUnmatchedNotesPlain(effectiveUnmatched)}`;
       const emptyChunks = splitChatMessage(
         { text: "", entities: [] },
         { text: emptyBodyText, entities: [] },
@@ -385,8 +418,13 @@ export function createQuoteHandler(
         total: 0,
         unmatchedNotes: effectiveUnmatched,
         ...(notes ? { notesRaw: notes } : {}),
+        ...(lastReplyId ? { lastReplyId } : {}),
+        ...(lastReplyInProgress ? { lastReplyInProgress: true } : {}),
+        ...(parentQuoteId ? { parentQuoteId } : {}),
       };
-      const answerText = `✍️ Send ${effectiveUnmatched.length} unmatched note(s) from this /quote`;
+      const answerText = parentQuoteId
+        ? `✍️ Answer with ${effectiveUnmatched.length} unmatched note(s) from this /quote more (+ earlier in modal)`
+        : `✍️ Send ${effectiveUnmatched.length} unmatched note(s) from this /quote`;
       const answerNotificationId = `qa:${session.sessionId}:${msg.commandId}`;
       deps.upsertOutbox(
         {
@@ -472,13 +510,18 @@ export function createQuoteHandler(
       total,
       ...(allUnmatched.length > 0 ? { unmatchedNotes: allUnmatched } : {}),
       ...(notes ? { notesRaw: notes } : {}),
+      ...(lastReplyId ? { lastReplyId } : {}),
+      ...(lastReplyInProgress ? { lastReplyInProgress: true } : {}),
+      ...(parentQuoteId ? { parentQuoteId } : {}),
     };
 
     const k = cappedPassages.length;
     const prefilledCount = cappedPassages.filter(
       (p) => typeof p.prefill === "string" && p.prefill.trim() !== "",
     ).length;
-    let answerText = `✍️ Answer ${k} passage(s) from this /quote`;
+    let answerText = parentQuoteId
+      ? `✍️ Answer ${k} new passage(s) from this /quote more (+ earlier in modal)`
+      : `✍️ Answer ${k} passage(s) from this /quote`;
     if (total > cappedPassages.length) {
       answerText += ` — the first ${cappedPassages.length} of ${total}`;
     }
