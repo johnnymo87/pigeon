@@ -676,7 +676,7 @@ describe("createQuoteHandler", () => {
   });
 
   it("never produces an unhandled rejection when an error occurs in detached run", async () => {
-    const logged: string[] = [];
+    const logged: Array<{ msg: string; args: unknown[] }> = [];
     const handler = createQuoteHandler({
       getSession: () => {
         throw new Error("unexpected db error");
@@ -685,14 +685,20 @@ describe("createQuoteHandler", () => {
       reply: vi.fn(),
       upsertOutbox: vi.fn(),
       machineId: "devbox",
-      log: (msg: string) => logged.push(msg),
+      log: (msg: string, ...args: unknown[]) => logged.push({ msg, args }),
     });
 
     await expect(handler(makeMessage())).resolves.toBeUndefined();
     await new Promise((r) => setTimeout(r, 10));
 
     expect(logged).toHaveLength(1);
-    expect(logged[0]).toContain("unhandled error in /quote handler: unexpected db error");
+    expect(logged[0]!.msg).toBe("failed");
+    expect(logged[0]!.args[0]).toMatchObject({
+      commandId: "cmd_12345",
+      sessionId: "ses_goose_1",
+      unhandled: true,
+      error: "unexpected db error",
+    });
   });
 
   it("forwards notes to client.quote, stores prefills + unmatchedNotes, and reports counts", async () => {
@@ -867,5 +873,490 @@ describe("createQuoteHandler", () => {
     expect(text).toContain("/quote failed: socket closed");
     expect(text).toContain("Your notes (copy before retrying):");
     expect(text).toContain("keep my @\u200dchannel note");
+  });
+
+  it("logs structured start and completed fields without leaking raw private notes", async () => {
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    const outbox: UpsertOutboxInput[] = [];
+    let currentTime = 100_000;
+    const secretNote = "SUPER_SECRET_PRIVATE_NOTE_DO_NOT_LOG";
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession({ boundTopicKey: "stallwatch:eternal-machinery" }),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockImplementation(async () => {
+          currentTime += 50;
+        }),
+        quote: vi.fn().mockImplementation(async () => {
+          currentTime += 2800;
+          return {
+            summary: "# trimmed",
+            replies: [
+              {
+                header: "# 11-29 23:06 · fyi",
+                passages: [["p1"], ["p2"]],
+                prefills: ["matched draft", null],
+                inProgress: false,
+              },
+            ],
+            notices: ["notice 1"],
+            warnings: [],
+            empty: null,
+            model: "claude-opus-5-5",
+            unmatchedNotes: ["unmatched 1", "unmatched 2"],
+          };
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "devbox",
+      now: () => currentTime,
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_log_ok",
+        metadata: {
+          pick: { kind: "last", n: 3 },
+          full: false,
+          notes: `${secretNote}\n\nsecond line`,
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(outbox).toHaveLength(2);
+    // Must not leak raw notes text anywhere in logs
+    expect(JSON.stringify(logs)).not.toContain(secretNote);
+    expect(JSON.stringify(logs)).not.toContain("second line");
+    expect(JSON.stringify(logs)).not.toContain("matched draft");
+    expect(JSON.stringify(logs)).not.toContain("unmatched 1");
+
+    const startEntry = logs.find((l) => l.msg === "start");
+    expect(startEntry).toBeDefined();
+    expect(startEntry!.args[0]).toMatchObject({
+      commandId: "cmd_log_ok",
+      sessionId: "ses_goose_1",
+      backendSessionId: "native_goose_1",
+      pick: "last:3",
+      full: false,
+      tag: "eternal-machinery",
+      notesChars: `${secretNote}\n\nsecond line`.length,
+      notesLines: 2,
+    });
+
+    const completedEntry = logs.find((l) => l.msg === "completed");
+    expect(completedEntry).toBeDefined();
+    expect(completedEntry!.args[0]).toMatchObject({
+      commandId: "cmd_log_ok",
+      sessionId: "ses_goose_1",
+      backendSessionId: "native_goose_1",
+      pick: "last:3",
+      full: false,
+      tag: "eternal-machinery",
+      elapsedMs: 2850,
+      rpcMs: 2800,
+      model: "claude-opus-5-5",
+      empty: null,
+      outcome: "enqueued",
+      replies: 1,
+      passages: 2,
+      cappedPassages: 2,
+      prefilled: 1,
+      unmatched: 2,
+      droppedPrefills: 0,
+      deploySkewFallback: false,
+      notesChars: `${secretNote}\n\nsecond line`.length,
+      notesLines: 2,
+      warningsCount: 0,
+      noticesCount: 1,
+      rich: true,
+      bodyNotificationId: "qt:ses_goose_1:cmd_log_ok",
+      answerNotificationId: "qa:ses_goose_1:cmd_log_ok",
+    });
+  });
+
+  it("logs structured failed and rejected events without leaking notes", async () => {
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    let currentTime = 50_000;
+    const secretNote = "SECRET_FAILURE_NOTE";
+
+    const handler = createQuoteHandler({
+      getSession: (id) =>
+        id === "ses_missing" ? null : makeSession({ sessionId: id }),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockImplementation(async () => {
+          currentTime += 1200;
+          throw new QuoteUnsupportedError("method not found");
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn().mockResolvedValue(undefined),
+      upsertOutbox: vi.fn(),
+      machineId: "devbox",
+      now: () => currentTime,
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_rej",
+        sessionId: "ses_missing",
+        metadata: { pick: { kind: "since" }, full: false, notes: secretNote },
+      }),
+    );
+    await handler(
+      makeMessage({
+        commandId: "cmd_fail",
+        sessionId: "ses_goose_1",
+        metadata: { pick: { kind: "prev" }, full: true, notes: secretNote },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(JSON.stringify(logs)).not.toContain(secretNote);
+
+    const rej = logs.find((l) => l.msg === "rejected");
+    expect(rej?.args[0]).toMatchObject({
+      commandId: "cmd_rej",
+      sessionId: "ses_missing",
+      reason: "session_not_found",
+      pick: "since",
+      full: false,
+      notesChars: secretNote.length,
+      notesLines: 1,
+    });
+
+    const fail = logs.find((l) => l.msg === "failed");
+    expect(fail?.args[0]).toMatchObject({
+      commandId: "cmd_fail",
+      sessionId: "ses_goose_1",
+      backendSessionId: "native_goose_1",
+      pick: "prev",
+      full: true,
+      elapsedMs: 1200,
+      unsupported: true,
+      error: "method not found",
+      notesChars: secretNote.length,
+      notesLines: 1,
+    });
+  });
+
+  it("adds a range hint notice when /quote <N> with notes matches zero passages", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockResolvedValue({
+          summary: "# kept 9 of 21 lines from 2 of 3 replies",
+          replies: [
+            {
+              header: "# 11-29 23:06 · fyi",
+              passages: [["something else"]],
+              prefills: [null],
+              inProgress: false,
+            },
+          ],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: "claude-opus-5-5",
+          unmatchedNotes: ["note A", "note B"],
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "devbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_last3_zero",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A\nnote B" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(outbox).toHaveLength(2);
+    const bodyPayload = JSON.parse(outbox[0]!.payload);
+    expect(bodyPayload.messages[0].text).toContain(
+      "None of your notes matched inside the last 3 replies — if they refer to earlier replies, try /quote (since your last message) or a larger number.",
+    );
+    const completed = logs.find((l) => l.msg === "completed");
+    expect(completed?.args[0]).toMatchObject({
+      prefilled: 0,
+      unmatched: 2,
+      zeroNotesMatchedInLastN: true,
+    });
+  });
+
+  it("uses singular 'reply' for /quote 1 range hint and omits it for /quote (since)", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockResolvedValue({
+          summary: "# trimmed",
+          replies: [
+            {
+              header: "# 11-29 23:06 · fyi",
+              passages: [["something else"]],
+              prefills: [null],
+              inProgress: false,
+            },
+          ],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: "claude-opus-5-5",
+          unmatchedNotes: ["note A"],
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "devbox",
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_last1_zero",
+        metadata: { pick: { kind: "last", n: 1 }, full: false, notes: "note A" },
+      }),
+    );
+    await handler(
+      makeMessage({
+        commandId: "cmd_since_zero",
+        metadata: { pick: { kind: "since" }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const last1Body = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(last1Body).toContain("inside the last 1 reply —");
+
+    const sinceBody = JSON.parse(outbox[2]!.payload).messages[0].text as string;
+    expect(sinceBody).not.toContain("None of your notes matched inside the last");
+  });
+
+  it("includes range hint on empty result for /quote <N> with unmatched notes, and omits it on deploy-skew or when any note matched", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    let mode: "empty" | "skew" | "matched" = "empty";
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockImplementation(async () => {
+          if (mode === "empty") {
+            return {
+              summary: null,
+              replies: [],
+              notices: [],
+              warnings: [],
+              empty: "nothing_kept" as const,
+              model: "claude-opus-5-5",
+              unmatchedNotes: ["note A"],
+            };
+          }
+          if (mode === "skew") {
+            return {
+              summary: "# trimmed",
+              replies: [
+                {
+                  header: "# 11-29 23:06 · fyi",
+                  passages: [["p1"]],
+                  inProgress: false,
+                },
+              ],
+              notices: [],
+              warnings: [],
+              empty: null,
+              model: "claude-opus-5-5",
+            };
+          }
+          return {
+            summary: "# trimmed",
+            replies: [
+              {
+                header: "# 11-29 23:06 · fyi",
+                passages: [["p1"]],
+                prefills: ["matched"],
+                inProgress: false,
+              },
+            ],
+            notices: [],
+            warnings: [],
+            empty: null,
+            model: "claude-opus-5-5",
+            unmatchedNotes: ["other note"],
+          };
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "devbox",
+    });
+
+    mode = "empty";
+    await handler(
+      makeMessage({
+        commandId: "cmd_empty_last3",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const emptyBody = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(emptyBody).toContain("None of your notes matched inside the last 3 replies");
+
+    mode = "skew";
+    await handler(
+      makeMessage({
+        commandId: "cmd_skew_last3",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const skewBody = JSON.parse(outbox[2]!.payload).messages[0].text as string;
+    expect(skewBody).not.toContain("None of your notes matched inside the last");
+
+    mode = "matched";
+    await handler(
+      makeMessage({
+        commandId: "cmd_matched_last3",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A\nother note" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    const matchedBody = JSON.parse(outbox[4]!.payload).messages[0].text as string;
+    expect(matchedBody).not.toContain("None of your notes matched inside the last");
+  });
+
+  it("omits range hint when matching did not run (full: true, trim failed warning, model: null, no_replies)", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    let mode: "full" | "trim_failed" | "no_replies" = "full";
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockImplementation(async () => {
+          if (mode === "full") {
+            return {
+              summary: null,
+              replies: [{ header: "# 11-29 23:06 · fyi", passages: [["p1"]], inProgress: false }],
+              notices: [],
+              warnings: [],
+              empty: null,
+              model: null,
+              unmatchedNotes: ["note A"],
+            };
+          }
+          if (mode === "trim_failed") {
+            return {
+              summary: null,
+              replies: [{ header: "# 11-29 23:06 · fyi", passages: [["p1"]], inProgress: false }],
+              notices: [],
+              warnings: ["trim failed (503); quoted them all, untrimmed"],
+              empty: null,
+              model: "claude-opus-5-5",
+              unmatchedNotes: ["note A"],
+            };
+          }
+          return {
+            summary: null,
+            replies: [],
+            notices: [],
+            warnings: [],
+            empty: "no_replies" as const,
+            model: null,
+            unmatchedNotes: ["note A"],
+          };
+        }),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "devbox",
+    });
+
+    mode = "full";
+    await handler(
+      makeMessage({
+        commandId: "cmd_full_last3",
+        metadata: { pick: { kind: "last", n: 3 }, full: true, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[0]!.payload).messages[0].text).not.toContain(
+      "None of your notes matched inside the last",
+    );
+
+    mode = "trim_failed";
+    await handler(
+      makeMessage({
+        commandId: "cmd_trim_fail_last3",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[2]!.payload).messages[0].text).not.toContain(
+      "None of your notes matched inside the last",
+    );
+
+    mode = "no_replies";
+    await handler(
+      makeMessage({
+        commandId: "cmd_no_replies_last3",
+        metadata: { pick: { kind: "last", n: 3 }, full: false, notes: "note A" },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(JSON.parse(outbox[4]!.payload).messages[0].text).not.toContain(
+      "None of your notes matched inside the last",
+    );
+  });
+
+  it("logs a structured failed event with commandId when upsertOutbox throws", async () => {
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockResolvedValue(makeQuoteResult()),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: () => {
+        throw new Error("sqlite busy");
+      },
+      machineId: "devbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    await handler(makeMessage({ commandId: "cmd_outbox_boom" }));
+    await new Promise((r) => setTimeout(r, 20));
+
+    const fail = logs.find((l) => l.msg === "failed");
+    expect(fail?.args[0]).toMatchObject({
+      commandId: "cmd_outbox_boom",
+      sessionId: "ses_goose_1",
+      unhandled: true,
+      error: "sqlite busy",
+    });
   });
 });

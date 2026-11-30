@@ -919,7 +919,11 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
           upsertOutbox: (input, now) => storage.outbox.upsert(input, now),
           machineId: config.machineId ?? "",
           now: () => Date.now(),
-          log: (m, ...args) => console.log(`[quote-command] ${m}`, ...args),
+          log: (m, ...args) =>
+            console.log(
+              `[quote-command] ${m}`,
+              ...args.map((a) => (a !== null && typeof a === "object" ? JSON.stringify(a) : a)),
+            ),
         }),
         onMcpList: async (msg) => {
           if (await handleGooseControl("mcp", msg)) return;
