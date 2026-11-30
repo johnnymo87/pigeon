@@ -565,4 +565,42 @@ describe("quoteBodyMarkdown", () => {
     expect(md).toContain("**Unmatched notes (carried into Answer modal):**");
     expect(md).toContain("- check logs <\u200d!here>");
   });
+
+  it("renders pickLabel and emptyText for after pick (/quote more)", () => {
+    expect(pickLabel({ kind: "after", id: "msg_1" }, false)).toBe("more");
+    expect(pickLabel({ kind: "after", id: "msg_1", inclusive: true }, true)).toBe("more (full)");
+
+    const nothingSince: QuoteResult = {
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: "nothing_since",
+      model: null,
+    };
+    expect(emptyText(nothingSince, "more", { kind: "after", id: "msg_1" })).toBe(
+      "No new replies since your last /quote.",
+    );
+
+    // Lost-anchor notice from honkd should not be contradicted by "No new replies"
+    const lostAnchor: QuoteResult = {
+      ...nothingSince,
+      notices: ["last quoted reply is no longer in the transcript; run /quote to start fresh"],
+    };
+    expect(emptyText(lostAnchor, "more", { kind: "after", id: "msg_1" })).toBe(
+      "ℹ️ last quoted reply is no longer in the transcript; run /quote to start fresh",
+    );
+
+    const nothingKept: QuoteResult = {
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: "nothing_kept",
+      model: "claude-opus-5-5",
+    };
+    expect(emptyText(nothingKept, "more", { kind: "after", id: "msg_1" })).toBe(
+      "The trim found nothing new that needs you (/quote more full shows everything).",
+    );
+  });
 });

@@ -5,6 +5,12 @@ import {
   isValidStoredQuote,
   putQuote,
   getQuote,
+  getLatestQuoteForSession,
+  saveQuoteDraft,
+  getQuoteDraft,
+  markQuoteSubmittedStatement,
+  applyDraftToQuote,
+  mergeWithParentQuote,
   sweepSlackQuotes,
   extractQuoteIdFromReplyMarkup,
   SLACK_QUOTE_TTL_MS,
@@ -308,6 +314,70 @@ describe("POST /notifications/send with quote", () => {
     expect(stored).toEqual(quote);
   });
 
+  it("merges parentQuoteId with parent passages + saved draft on /notifications/send", async () => {
+    const m = await mkMachine();
+    const e = envFor([m]);
+    const sid = `gse_${stamp()}`;
+    await seedSession(m.machineId, sid);
+
+    const parentId = `qid_parent_${stamp()}`;
+    await putQuote(env.DB, parentId, {
+      v: 1,
+      sessionId: sid,
+      passages: [{ header: "# Old", lines: ["old question"], first: true }],
+      total: 1,
+      lastReplyId: "msg_10",
+    });
+    await saveQuoteDraft(env.DB, parentId, { answers: { "1": "draft answer to old" } });
+
+    const childId = `qid_child_${stamp()}`;
+    const childQuote: StoredQuote = {
+      v: 1,
+      sessionId: sid,
+      passages: [{ header: "# New", lines: ["new question"], first: true, prefill: "from new notes" }],
+      total: 1,
+      lastReplyId: "msg_20",
+      parentQuoteId: parentId,
+    };
+
+    const req = new Request("https://worker/notifications/send", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${m.key}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        sessionId: sid,
+        text: "✍️ Answer 1 new passage(s) from this /quote more (+ earlier in modal)",
+        threaded: false,
+        replyMarkup: {
+          inline_keyboard: [[{ text: "Answer", callback_data: `quote:${childId}` }]],
+        },
+        quote: childQuote,
+      }),
+    });
+
+    const res = await handleSendNotification(env.DB, e, req);
+    expect(res.status).toBe(200);
+
+    const stored = await getQuote(env.DB, childId);
+    expect(stored).not.toBeNull();
+    expect(stored!.passages).toEqual([
+      { header: "# Old", lines: ["old question"], first: true, prefill: "draft answer to old", prefillSource: "draft" },
+      { header: "# New", lines: ["new question"], first: true, prefill: "from new notes" },
+    ]);
+    expect(stored!.lastReplyId).toBe("msg_20");
+    expect(stored!.total).toBe(2);
+    expect(stored!.parentQuoteId).toBeUndefined();
+
+    const parentRec = await getQuoteDraft(env.DB, parentId);
+    expect(parentRec).toEqual({
+      draft: null,
+      submittedAt: null,
+      supersededBy: childId,
+    });
+  });
+
   it("is idempotent on retry", async () => {
     const m = await mkMachine();
     const e = envFor([m]);
@@ -537,5 +607,182 @@ describe("POST /notifications/send with quote", () => {
         unmatchedNotes: ["ok", 42],
       }),
     ).toBe(false);
+  });
+});
+
+describe("/quote more storage, drafts, and parent merging", () => {
+  it("getLatestQuoteForSession returns the most recent quote for that session", async () => {
+    const sid = `gse_latest_${Date.now()}`;
+    const q1: StoredQuote = {
+      v: 1,
+      sessionId: sid,
+      passages: [{ header: "# H1", lines: ["a"], first: true }],
+      total: 1,
+      lastReplyId: "msg_1",
+    };
+    const q2: StoredQuote = {
+      v: 1,
+      sessionId: sid,
+      passages: [{ header: "# H2", lines: ["b"], first: true }],
+      total: 1,
+      lastReplyId: "msg_2",
+      lastReplyInProgress: true,
+    };
+
+    await putQuote(env.DB, `${sid}_q1`, q1, 1000);
+    await putQuote(env.DB, `${sid}_q2`, q2, 2000);
+
+    const latest = await getLatestQuoteForSession(env.DB, sid);
+    expect(latest).not.toBeNull();
+    expect(latest!.quoteId).toBe(`${sid}_q2`);
+    expect(latest!.quote.lastReplyId).toBe("msg_2");
+    expect(latest!.quote.lastReplyInProgress).toBe(true);
+  });
+
+  it("saveQuoteDraft saves drafts, respects action_ts ordering, and markQuoteSubmittedStatement blocks later overwrites", async () => {
+    const qid = `q_draft_${Date.now()}`;
+    await saveQuoteDraft(env.DB, qid, { answers: { "1": "v1" } }, 1000, "1732999999.200000");
+    // Out-of-order older action_ts must NOT overwrite newer draft
+    await saveQuoteDraft(env.DB, qid, { answers: { "1": "stale older" } }, 1500, "1732999999.100000");
+    expect(await getQuoteDraft(env.DB, qid)).toEqual({
+      draft: { answers: { "1": "v1" } },
+      submittedAt: null,
+      supersededBy: null,
+    });
+
+    // Newer action_ts updates the draft
+    await saveQuoteDraft(env.DB, qid, { answers: { "1": "half typed" }, general: "misc" }, 1600, "1732999999.300000");
+    const rec1 = await getQuoteDraft(env.DB, qid);
+    expect(rec1).toEqual({
+      draft: { answers: { "1": "half typed" }, general: "misc" },
+      submittedAt: null,
+      supersededBy: null,
+    });
+
+    await env.DB.batch([markQuoteSubmittedStatement(env.DB, qid, 2000)]);
+    const rec2 = await getQuoteDraft(env.DB, qid);
+    expect(rec2).toEqual({ draft: null, submittedAt: 2000, supersededBy: null });
+
+    // A late view_closed / draft save after submission must NOT overwrite submitted state
+    await saveQuoteDraft(env.DB, qid, { answers: { "1": "stale" } }, 3000, "1732999999.900000");
+    const rec3 = await getQuoteDraft(env.DB, qid);
+    expect(rec3).toEqual({ draft: null, submittedAt: 2000, supersededBy: null });
+  });
+
+  it("applyDraftToQuote updates prefills, distinguishes saved drafts, and respects cleared fields", () => {
+    const base: StoredQuote = {
+      v: 1,
+      sessionId: "gse_1",
+      passages: [
+        { header: "# H1", lines: ["p1"], first: true },
+        { header: "# H2", lines: ["p2"], first: true, prefill: "from notes" },
+        { header: "# H3", lines: ["p3"], first: true, prefill: "clear me" },
+      ],
+      total: 3,
+      unmatchedNotes: ["old unmatched"],
+    };
+
+    const applied = applyDraftToQuote(base, {
+      answers: {
+        "1": "typed by user",
+        "2": "from notes", // unchanged from notes prefill
+        "3": "",           // cleared by user
+      },
+      general: "edited general",
+    });
+
+    expect(applied.passages[0]).toMatchObject({ prefill: "typed by user", prefillSource: "draft" });
+    expect(applied.passages[1]).toMatchObject({ prefill: "from notes", prefillSource: "notes" });
+    expect(applied.passages[2]!.prefill).toBeUndefined();
+    expect(applied.unmatchedNotes).toEqual(["edited general"]);
+  });
+
+  it("mergeWithParentQuote carries forward unsubmitted passages + draft, and skips submitted parents", () => {
+    const parent: StoredQuote = {
+      v: 1,
+      sessionId: "gse_1",
+      passages: [{ header: "# H1", lines: ["old Q"], first: true }],
+      total: 1,
+      unmatchedNotes: ["old note"],
+      notesRaw: "old raw",
+      lastReplyId: "msg_1",
+    };
+    const child: StoredQuote = {
+      v: 1,
+      sessionId: "gse_1",
+      passages: [{ header: "# H2", lines: ["new Q"], first: true, prefill: "new prefill" }],
+      total: 1,
+      unmatchedNotes: ["new note"],
+      notesRaw: "new raw",
+      lastReplyId: "msg_2",
+      parentQuoteId: "q_parent",
+    };
+
+    // Unsubmitted with saved draft: carries forward parent passages + draft + child passages
+    const merged = mergeWithParentQuote(child, parent, {
+      draft: { answers: { "1": "my half-written answer" }, general: "edited old note" },
+      submittedAt: null,
+      supersededBy: null,
+    });
+    expect(merged.passages).toHaveLength(2);
+    expect(merged.passages[0]).toMatchObject({
+      header: "# H1",
+      prefill: "my half-written answer",
+      prefillSource: "draft",
+    });
+    expect(merged.passages[1]).toMatchObject({
+      header: "# H2",
+      prefill: "new prefill",
+    });
+    expect(merged.unmatchedNotes).toEqual(["edited old note", "new note"]);
+    expect(merged.notesRaw).toBe("old raw\nnew raw");
+    expect(merged.lastReplyId).toBe("msg_2");
+    expect(merged.total).toBe(2);
+    expect(merged.parentQuoteId).toBeUndefined();
+
+    // Submitted parent: does NOT carry forward parent passages or answers
+    const fresh = mergeWithParentQuote(child, parent, {
+      draft: null,
+      submittedAt: 5000,
+      supersededBy: null,
+    });
+    expect(fresh.passages).toHaveLength(1);
+    expect(fresh.passages[0]!.header).toBe("# H2");
+    expect(fresh.unmatchedNotes).toEqual(["new note"]);
+    expect(fresh.total).toBe(1);
+    expect(fresh.parentQuoteId).toBeUndefined();
+
+    // When over 45 passages, keeps ALL child passages and drops oldest unanswered parent passages first
+    const manyParentPassages = Array.from({ length: 44 }, (_, idx) => ({
+      header: `# P${idx + 1}`,
+      lines: [`parent ${idx + 1}`],
+      first: true,
+      ...(idx === 1 ? { prefill: "important draft on P2", prefillSource: "draft" as const } : {}),
+    }));
+    const bigParent: StoredQuote = {
+      v: 1,
+      sessionId: "gse_1",
+      passages: manyParentPassages,
+      total: 44,
+    };
+    const newChild: StoredQuote = {
+      v: 1,
+      sessionId: "gse_1",
+      passages: [
+        { header: "# New1", lines: ["new 1"], first: true },
+        { header: "# New2", lines: ["new 2"], first: true },
+        { header: "# New3", lines: ["new 3"], first: true },
+      ],
+      total: 3,
+      parentQuoteId: "q_big_parent",
+    };
+    const capped = mergeWithParentQuote(newChild, bigParent, null);
+    expect(capped.passages).toHaveLength(45);
+    // Child passages are all preserved at the end
+    expect(capped.passages.slice(-3).map((p) => p.header)).toEqual(["# New1", "# New2", "# New3"]);
+    // Oldest unanswered parent passages (P1, P3) were dropped, while drafted P2 was kept!
+    expect(capped.passages[0]!.header).toBe("# P2");
+    expect(capped.passages[0]!.prefill).toBe("important draft on P2");
+    expect(capped.passages[1]!.header).toBe("# P4");
   });
 });

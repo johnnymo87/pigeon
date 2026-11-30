@@ -388,6 +388,7 @@ export interface QuoteMessage {
     pick: QuotePick;
     full: boolean;
     notes?: string;
+    parentQuoteId?: string;
   };
 }
 

@@ -15,7 +15,7 @@ import { slackSignature, verifySlackSignature } from "../src/chat/slack-verify";
 import { finalize, reserve } from "../src/topics";
 import { MAX_COMMAND_LENGTH } from "../src/chat/limits";
 import { handleSlackRequest, pickSlackFile, SLACK_APP_COMMANDS, slackTextToPlain, sweepSlackSeenEvents } from "../src/slack-inbound";
-import { putQuote, type StoredQuote } from "../src/slack-quotes";
+import { getQuoteDraft, markQuoteSuperseded, putQuote, type StoredQuote } from "../src/slack-quotes";
 import manifestRaw from "../slack/manifest.template.json?raw";
 
 beforeAll(async () => {
@@ -1834,6 +1834,211 @@ describe("slash commands: queueing and refusals", () => {
     expect(usage.response_type).toBe("ephemeral");
     expect(usage.text).toContain("Usage (the session id is optional");
 
+    expect(await commandsFor(box.machineId)).toEqual([]);
+  });
+});
+
+describe("/quote more & modal draft carry-forward", () => {
+  async function seedGooseChannel(box: Box) {
+    const sessionId = await seedSession(box.machineId, `gse_${String(++counter).padStart(4, "0")}more${Date.now().toString(36)}`);
+    const ch = await seedChannel(box.ws);
+    await reserve(env.DB, { sessionId, machineId: box.machineId, chatId: box.chat, name: "goose · ~/proj" });
+    await finalize(env.DB, { sessionId, chatId: box.chat, messageThreadId: ch.handle, name: "goose · ~/proj", provisional: false });
+    return { sessionId, ...ch };
+  }
+
+  async function sendInteractivityRaw(box: Box, payload: Record<string, unknown>) {
+    const form = new URLSearchParams({ payload: JSON.stringify(payload) }).toString();
+    return call(box, await signed(box, "interactivity", form, "application/x-www-form-urlencoded"));
+  }
+
+  it("refuses /quote more on opencode (ses_) sessions with preserved notes", async () => {
+    const box = await mkBox();
+    const ch = await seedSessionChannel(box); // ses_...
+    const res = await sendCommand(box, "/quote", "more -- my note", ch.channelId);
+    const body = await json(res);
+    expect(body.response_type).toBe("ephemeral");
+    expect(body.text).toContain("/quote more works only for goose sessions for now.");
+    expect(body.text).toContain("my note");
+    expect(await commandsFor(box.machineId)).toEqual([]);
+  });
+
+  it("refuses /quote more when no previous quote exists or lastReplyId is missing", async () => {
+    const box = await mkBox();
+    const ch = await seedGooseChannel(box);
+
+    const noPrev = await json(await sendCommand(box, "/quote", "more -- keep me", ch.channelId));
+    expect(noPrev.response_type).toBe("ephemeral");
+    expect(noPrev.text).toContain("No previous /quote found for this session");
+    expect(noPrev.text).toContain("keep me");
+
+    // Previous quote without lastReplyId (from older daemon/honkd)
+    await putQuote(env.DB, `q_old_${Date.now()}`, {
+      v: 1,
+      sessionId: ch.sessionId,
+      passages: [{ header: "# H1", lines: ["old"], first: true }],
+      total: 1,
+    });
+    const noId = await json(await sendCommand(box, "/quote", "more -- keep me 2", ch.channelId));
+    expect(noId.response_type).toBe("ephemeral");
+    expect(noId.text).toContain("did not record a reply position");
+    expect(noId.text).toContain("keep me 2");
+
+    expect(await commandsFor(box.machineId)).toEqual([]);
+  });
+
+  it("queues /quote more with pick.kind=after, inclusive flag, notes, and parentQuoteId", async () => {
+    const box = await mkBox();
+    const ch = await seedGooseChannel(box);
+    const parentId = `q_parent_${Date.now()}`;
+    await putQuote(env.DB, parentId, {
+      v: 1,
+      sessionId: ch.sessionId,
+      passages: [{ header: "# H1", lines: ["old"], first: true }],
+      total: 1,
+      lastReplyId: "msg_42",
+      lastReplyInProgress: true,
+    });
+
+    const res = await sendCommand(box, "/quote", "more full -- check tests", ch.channelId);
+    const body = await json(res);
+    expect(body.response_type).toBe("ephemeral");
+    expect(body.text).toContain("⏳ Quoting more since last /quote (full) (with notes)");
+
+    const rows = await commandsFor(box.machineId);
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({
+      pick: { kind: "after", id: "msg_42", inclusive: true },
+      full: true,
+      notes: "check tests",
+      parentQuoteId: parentId,
+    });
+  });
+
+  it("saves drafts on modal dispatch_action and view_closed, does not clobber on empty view_closed, and restores on reopen", async () => {
+    const box = await mkBox();
+    const ch = await seedGooseChannel(box);
+    const quoteId = `q_live_${Date.now()}`;
+    await putQuote(env.DB, quoteId, {
+      v: 1,
+      sessionId: ch.sessionId,
+      passages: [
+        { header: "# H1", lines: ["line 1"], first: true },
+        { header: "# H2", lines: ["line 2"], first: true, prefill: "from notes" },
+      ],
+      total: 2,
+      unmatchedNotes: ["unmatched 1"],
+    });
+
+    // 1. Live edit via dispatch_action (block_actions from modal) saves draft
+    const editRes = await sendInteractivityRaw(box, {
+      type: "block_actions",
+      api_app_id: box.ws.appId,
+      team: { id: box.ws.teamId },
+      user: { id: OWNER },
+      actions: [{ action_id: "answer", block_id: "a1", type: "plain_text_input", value: "my half-written answer" }],
+      view: {
+        id: "V1",
+        callback_id: "quote_answer",
+        private_metadata: JSON.stringify({ quoteId, channelId: ch.channelId }),
+        state: {
+          values: {
+            a1: { answer: { value: "my half-written answer" } },
+            a2: { answer: { value: "from notes" } },
+            general: { answer: { value: "edited general" } },
+          },
+        },
+      },
+    });
+    expect(editRes.status).toBe(200);
+
+    // 2. Empty view_closed (Slack's documented behavior for input blocks) must NOT clobber the saved draft
+    const closeEmptyRes = await sendInteractivityRaw(box, {
+      type: "view_closed",
+      api_app_id: box.ws.appId,
+      team: { id: box.ws.teamId },
+      user: { id: OWNER },
+      is_cleared: false,
+      view: {
+        id: "V1",
+        callback_id: "quote_answer",
+        private_metadata: JSON.stringify({ quoteId, channelId: ch.channelId }),
+      },
+    });
+    expect(closeEmptyRes.status).toBe(200);
+
+    const saved = await getQuoteDraft(env.DB, quoteId);
+    expect(saved).toEqual({
+      draft: {
+        answers: { "1": "my half-written answer", "2": "from notes" },
+        general: "edited general",
+      },
+      submittedAt: null,
+      supersededBy: null,
+    });
+
+    // 3. Reopening the Answer modal restores the saved draft
+    slack("views.open", { ok: true });
+    const reopenRes = await sendAction(box, ch.channelId, { value: `quote:${quoteId}` });
+    expect(reopenRes.status).toBe(200);
+    const openCall = slackOf("views.open").at(-1)!;
+    const openedView = JSON.parse(openCall.params.get("view")!) as { blocks: Array<Record<string, unknown>> };
+    const a1 = openedView.blocks.find((b) => b.block_id === "a1") as {
+      label: { text: string };
+      element: { initial_value?: string };
+    };
+    expect(a1.label.text).toBe("Your answer to [1] (saved draft)");
+    expect(a1.element.initial_value).toBe("my half-written answer");
+
+    // 4. Submitting the modal marks submitted_at and clears draft_json
+    slack("chat.postMessage", { ok: true, channel: ch.channelId, ts: "1.2" });
+    const subRes = await sendSubmission(box, {
+      id: `V_sub_${Date.now()}`,
+      callback_id: "quote_answer",
+      private_metadata: JSON.stringify({ quoteId, channelId: ch.channelId }),
+      state: {
+        values: {
+          a1: { answer: { value: "final submitted answer" } },
+          a2: { answer: { value: "" } },
+        },
+      },
+    });
+    expect(await json(subRes)).toEqual({ response_action: "clear" });
+
+    const afterSubmit = await getQuoteDraft(env.DB, quoteId);
+    expect(afterSubmit?.draft).toBeNull();
+    expect(afterSubmit?.submittedAt).toBeTypeOf("number");
+  });
+
+  it("refuses opening or submitting a quote superseded by a newer /quote more", async () => {
+    const box = await mkBox();
+    const ch = await seedGooseChannel(box);
+    const oldId = `q_sup_${Date.now()}`;
+    await putQuote(env.DB, oldId, {
+      v: 1,
+      sessionId: ch.sessionId,
+      passages: [{ header: "# Old", lines: ["old"], first: true }],
+      total: 1,
+    });
+    await markQuoteSuperseded(env.DB, oldId, "q_new_child");
+
+    // Clicking Answer on old post replies ephemerally instead of opening modal
+    slack("chat.postEphemeral", { ok: true });
+    const btnRes = await sendAction(box, ch.channelId, { value: `quote:${oldId}` });
+    expect(btnRes.status).toBe(200);
+    const eph = slackOf("chat.postEphemeral").at(-1)!;
+    expect(eph.params.get("text")).toContain("continued in a newer /quote more");
+
+    // Submitting an already-open old modal returns a modal error and queues nothing
+    const subRes = await sendSubmission(box, {
+      id: `V_sup_${Date.now()}`,
+      callback_id: "quote_answer",
+      private_metadata: JSON.stringify({ quoteId: oldId, channelId: ch.channelId }),
+      state: { values: { a1: { answer: { value: "double send attempt" } } } },
+    });
+    const subBody = await json(subRes);
+    expect(subBody.response_action).toBe("errors");
+    expect(JSON.stringify(subBody.errors)).toContain("continued in a newer /quote more");
     expect(await commandsFor(box.machineId)).toEqual([]);
   });
 });

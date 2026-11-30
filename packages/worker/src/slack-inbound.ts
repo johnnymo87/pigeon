@@ -36,7 +36,15 @@ import { LAUNCH_USAGE_TEXT } from "./launch-command";
 import { TAG_USAGE_TEXT } from "./tag-command";
 import type { MediaRef } from "./media";
 import { IN_REPLY_TO_MAX_CHARS, MAX_COMMAND_LENGTH, MAX_FILE_SIZE, MAX_IMAGE_DIMENSION } from "./chat/limits";
-import { getQuote } from "./slack-quotes";
+import {
+  applyDraftToQuote,
+  getLatestQuoteForSession,
+  getQuote,
+  getQuoteDraft,
+  markQuoteSubmittedStatement,
+  saveQuoteDraft,
+  type QuoteDraft,
+} from "./slack-quotes";
 import { buildAnswerModal, composeAnswer, splitCopyPost } from "./slack-quote-modal";
 
 export type SlackEndpoint = "events" | "commands" | "interactivity";
@@ -778,6 +786,35 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
       return commandReply(withNotes("Notes are too long (limit 16,000 characters)."), false);
     }
 
+    let pickForDaemon: Record<string, unknown> = parsed.pick;
+    let parentQuoteId: string | undefined;
+    if (parsed.pick.kind === "more") {
+      if (resolved.sessionId.startsWith("ses_")) {
+        return commandReply(withNotes("/quote more works only for goose sessions for now."), false);
+      }
+      const latest = await getLatestQuoteForSession(db, resolved.sessionId);
+      if (!latest) {
+        return commandReply(
+          withNotes("No previous /quote found for this session. Run /quote first."),
+          false,
+        );
+      }
+      if (!latest.quote.lastReplyId) {
+        return commandReply(
+          withNotes(
+            "The previous /quote for this session did not record a reply position (older honkd or daemon). Run /quote first.",
+          ),
+          false,
+        );
+      }
+      pickForDaemon = {
+        kind: "after",
+        id: latest.quote.lastReplyId,
+        ...(latest.quote.lastReplyInProgress ? { inclusive: true } : {}),
+      };
+      parentQuoteId = latest.quoteId;
+    }
+
     const ok = await queue({
       machineId: resolved.machineId,
       sessionId: resolved.sessionId,
@@ -785,9 +822,10 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
       commandType: "quote",
       label: resolved.label,
       metadataJson: JSON.stringify({
-        pick: parsed.pick,
+        pick: pickForDaemon,
         full: parsed.full,
         ...(parsed.notes ? { notes: parsed.notes } : {}),
+        ...(parentQuoteId ? { parentQuoteId } : {}),
       }),
     });
     if (!ok) {
@@ -863,7 +901,8 @@ interface InteractivityPayload {
   user?: { id?: string };
   channel?: { id?: string };
   container?: { channel_id?: string };
-  actions?: Array<{ value?: string; url?: string }>;
+  actions?: Array<{ value?: string; url?: string; action_ts?: string }>;
+  is_cleared?: boolean;
   view?: {
     id?: string;
     callback_id?: string;
@@ -896,9 +935,17 @@ async function handleInteractivity(
   if (payload.type === "view_submission") {
     return handleViewSubmission(db, env, ws, payload, waitUntil);
   }
+  if (payload.type === "view_closed") {
+    return handleViewClosed(db, ws, payload);
+  }
 
   if (payload.type !== "block_actions") return OK();
   if (payload.user?.id !== ws.ownerUserId) return OK(); // owner only, silently (D5)
+
+  // Save draft state on live edits inside the quote_answer modal (dispatch_action; pigeon-woy2).
+  if (payload.view?.callback_id === "quote_answer") {
+    return handleModalDraftAction(db, payload);
+  }
 
   // A URL button's press is reported too; Slack has already opened the link, so it is acked and ignored.
   const value = payload.actions?.[0]?.value;
@@ -913,7 +960,20 @@ async function handleInteractivity(
       await postEphemeral(ws, channelId, "This quote has expired. Run /quote again.");
       return OK();
     }
-    const view = buildAnswerModal(quoteId, channelId, stored);
+    const draftRec = await getQuoteDraft(db, quoteId);
+    if (draftRec?.supersededBy) {
+      await postEphemeral(
+        ws,
+        channelId,
+        "This /quote was continued in a newer /quote more — tap Answer on the newer post.",
+      );
+      return OK();
+    }
+    const storedToRender =
+      draftRec?.draft && draftRec.submittedAt === null
+        ? applyDraftToQuote(stored, draftRec.draft)
+        : stored;
+    const view = buildAnswerModal(quoteId, channelId, storedToRender);
     try {
       const res = await callSlack(
         ws.botToken,
@@ -980,6 +1040,93 @@ async function handleInteractivity(
   return OK();
 }
 
+function extractDraftFromModalValues(
+  values: Record<string, Record<string, { value?: string | null }>> | undefined,
+): QuoteDraft | null {
+  if (!values || typeof values !== "object") return null;
+  const keys = Object.keys(values);
+  if (keys.length === 0) return null;
+
+  const answers: Record<string, string> = {};
+  let hasAnyInput = false;
+
+  for (const key of keys) {
+    const m = key.match(/^a(\d+)$/);
+    if (m) {
+      hasAnyInput = true;
+      const val = values[key]?.answer?.value;
+      answers[m[1]!] = typeof val === "string" ? val : "";
+    }
+  }
+
+  const generalKeys = keys
+    .filter((k) => /^general(\d*)$/.test(k))
+    .sort((a, b) => {
+      const na = a === "general" ? 1 : Number(a.slice("general".length));
+      const nb = b === "general" ? 1 : Number(b.slice("general".length));
+      return na - nb;
+    });
+
+  let general: string | undefined;
+  if (generalKeys.length > 0) {
+    hasAnyInput = true;
+    const generalParts: string[] = [];
+    for (const key of generalKeys) {
+      const val = values[key]?.answer?.value;
+      if (typeof val === "string" && val.trim() !== "") {
+        generalParts.push(val.trimEnd());
+      }
+    }
+    general = generalParts.join("\n\n");
+  }
+
+  if (!hasAnyInput) return null;
+  return general !== undefined ? { answers, general } : { answers };
+}
+
+function parseQuoteIdFromView(view: InteractivityPayload["view"]): string | null {
+  try {
+    const meta = JSON.parse(view?.private_metadata ?? "{}") as { quoteId?: unknown };
+    return typeof meta.quoteId === "string" && meta.quoteId.length > 0 ? meta.quoteId : null;
+  } catch {
+    return null;
+  }
+}
+
+async function handleModalDraftAction(
+  db: D1Database,
+  payload: InteractivityPayload,
+): Promise<Response> {
+  const quoteId = parseQuoteIdFromView(payload.view);
+  if (!quoteId) return OK();
+  const draft = extractDraftFromModalValues(payload.view?.state?.values);
+  if (!draft) return OK();
+  const actionTs = payload.actions?.[0]?.action_ts;
+  await saveQuoteDraft(db, quoteId, draft, Date.now(), actionTs);
+  return OK();
+}
+
+async function handleViewClosed(
+  db: D1Database,
+  ws: SlackWorkspace,
+  payload: InteractivityPayload,
+): Promise<Response> {
+  if (payload.user?.id !== ws.ownerUserId) return OK();
+  if (payload.view?.callback_id !== "quote_answer") return OK();
+  if (payload.is_cleared === true) return OK();
+
+  const quoteId = parseQuoteIdFromView(payload.view);
+  if (!quoteId) return OK();
+
+  // Slack's view_closed omits input blocks from view.state.values by default; only save when
+  // input values are actually present so we never clobber a draft saved via dispatch_action.
+  const draft = extractDraftFromModalValues(payload.view?.state?.values);
+  if (!draft) return OK();
+
+  await saveQuoteDraft(db, quoteId, draft);
+  return OK();
+}
+
 async function handleViewSubmission(
   db: D1Database,
   env: Env,
@@ -1013,6 +1160,17 @@ async function handleViewSubmission(
     return Response.json({
       response_action: "errors",
       errors: { [expiredErrorBlock]: "This quote has expired. Copy your answers and run /quote again." },
+    });
+  }
+
+  const draftRec = await getQuoteDraft(db, quoteId);
+  if (draftRec?.supersededBy) {
+    return Response.json({
+      response_action: "errors",
+      errors: {
+        [expiredErrorBlock]:
+          "This /quote was continued in a newer /quote more — use the newer Answer modal instead.",
+      },
     });
   }
 
@@ -1130,13 +1288,14 @@ async function handleViewSubmission(
 
   const isReplaced = resolvedSessionId !== stored.sessionId;
 
-  // 7. One db.batch([seenInsert(db, "view:" + payload.view.id), touch, statement]);
+  // 7. One db.batch([seenInsert(db, "view:" + payload.view.id), touch, statement, markSubmitted]);
   // a seen-conflict → 200 {} (duplicate tap).
   const viewId = payload.view?.id ?? "";
   const eventId = `view:${viewId}`;
+  const now = Date.now();
   const touch = db
     .prepare("UPDATE sessions SET updated_at = ? WHERE session_id = ?")
-    .bind(Date.now(), resolvedSessionId);
+    .bind(now, resolvedSessionId);
 
   const { statement } = commandInsertStatement(db, {
     machineId: session.machine_id,
@@ -1148,11 +1307,23 @@ async function handleViewSubmission(
     messageThreadId: handle,
   });
 
+  const markSubmitted = markQuoteSubmittedStatement(db, quoteId, now);
+
   try {
-    await db.batch([seenInsert(db, eventId), touch, statement]);
+    await db.batch([seenInsert(db, eventId), touch, statement, markSubmitted]);
   } catch (err) {
     if (isSeenConflict(err)) return Response.json({});
-    throw err;
+    if (/no such table/i.test(String(err))) {
+      console.warn("[slack-inbound] slack_quote_drafts missing during submit; retrying without markSubmitted");
+      try {
+        await db.batch([seenInsert(db, eventId), touch, statement]);
+      } catch (retryErr) {
+        if (isSeenConflict(retryErr)) return Response.json({});
+        throw retryErr;
+      }
+    } else {
+      throw err;
+    }
   }
 
   // 8. Return {response_action:"clear"}; in ctx.waitUntil, post the copy into that channel:

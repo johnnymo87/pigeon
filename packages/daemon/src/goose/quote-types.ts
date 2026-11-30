@@ -1,7 +1,8 @@
 export type QuotePick =
   | { kind: "since" }
   | { kind: "prev" }
-  | { kind: "last"; n: number };
+  | { kind: "last"; n: number }
+  | { kind: "after"; id: string; inclusive?: boolean };
 
 export interface QuoteRequest {
   sessionId: string;
@@ -35,6 +36,7 @@ export interface QuoteResult {
   model: string | null;
   unmatchedNotes?: string[];
   skippedSinceLastPrompt?: number;
+  lastReplyId?: string;
 }
 
 export interface StoredQuotePassage {
@@ -42,6 +44,7 @@ export interface StoredQuotePassage {
   lines: string[];
   first: boolean;
   prefill?: string;
+  prefillSource?: "notes" | "draft";
 }
 
 export interface StoredQuote {
@@ -51,6 +54,9 @@ export interface StoredQuote {
   total: number;
   unmatchedNotes?: string[];
   notesRaw?: string;
+  lastReplyId?: string;
+  lastReplyInProgress?: boolean;
+  parentQuoteId?: string;
 }
 
 export const QUOTE_MAX_PASSAGES = 45;
@@ -69,16 +75,30 @@ export function isValidQuotePick(raw: unknown): raw is QuotePick {
   const p = raw as Record<string, unknown>;
   if (p.kind === "since" || p.kind === "prev") return true;
   if (p.kind === "last" && typeof p.n === "number" && Number.isInteger(p.n) && p.n > 0) return true;
+  if (
+    p.kind === "after" &&
+    typeof p.id === "string" &&
+    p.id.length > 0 &&
+    (p.inclusive === undefined || typeof p.inclusive === "boolean")
+  ) {
+    return true;
+  }
   return false;
 }
 
 export function isValidQuoteMetadata(
   raw: unknown,
-): raw is { pick: QuotePick; full: boolean; notes?: string } {
+): raw is { pick: QuotePick; full: boolean; notes?: string; parentQuoteId?: string } {
   if (typeof raw !== "object" || raw === null) return false;
   const m = raw as Record<string, unknown>;
   if (typeof m.full !== "boolean") return false;
   if (m.notes !== undefined && typeof m.notes !== "string") return false;
+  if (
+    m.parentQuoteId !== undefined &&
+    (typeof m.parentQuoteId !== "string" || m.parentQuoteId.length === 0)
+  ) {
+    return false;
+  }
   return isValidQuotePick(m.pick);
 }
 
@@ -143,6 +163,14 @@ export function parseQuoteResult(raw: unknown): QuoteResult {
     skippedSinceLastPrompt = obj.skippedSinceLastPrompt;
   }
 
+  let lastReplyId: string | undefined;
+  if (obj.lastReplyId !== undefined && obj.lastReplyId !== null) {
+    if (typeof obj.lastReplyId !== "string" || obj.lastReplyId.length === 0) {
+      throw new Error("malformed _honk/quote result: lastReplyId must be a non-empty string");
+    }
+    lastReplyId = obj.lastReplyId;
+  }
+
   if (!Array.isArray(obj.replies)) {
     throw new Error("malformed _honk/quote result: replies must be an array");
   }
@@ -204,5 +232,6 @@ export function parseQuoteResult(raw: unknown): QuoteResult {
     model: typeof obj.model === "string" ? obj.model : null,
     ...(unmatchedNotes !== undefined ? { unmatchedNotes } : {}),
     ...(skippedSinceLastPrompt !== undefined ? { skippedSinceLastPrompt } : {}),
+    ...(lastReplyId !== undefined ? { lastReplyId } : {}),
   };
 }

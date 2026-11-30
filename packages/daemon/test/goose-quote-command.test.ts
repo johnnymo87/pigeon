@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createQuoteHandler } from "../src/goose/quote-command";
+import { GooseProtocolError } from "../src/goose/acp-client";
 import { QuoteUnsupportedError, type QuoteResult } from "../src/goose/quote-types";
 import type { QuoteMessage } from "../src/worker/poller";
 import type { SessionRecord } from "../src/storage/types";
@@ -1701,6 +1702,185 @@ describe("createQuoteHandler", () => {
       skippedSinceLastPrompt: null,
       skippedRangeHint: false,
       zeroNotesMatchedInLastN: true,
+    });
+  });
+
+  it("records lastReplyId, lastReplyInProgress, and parentQuoteId on StoredQuote for /quote more", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const quoteSpy = vi.fn().mockResolvedValue({
+      summary: "# honk: trimmed",
+      replies: [
+        {
+          header: "# 11-30 18:10 (wake: mail) · ask",
+          passages: [["ship v2?"]],
+          prefills: ["yes"],
+          inProgress: true,
+        },
+      ],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: "claude-opus-5-5",
+      lastReplyId: "msg_99",
+    } satisfies QuoteResult);
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: quoteSpy,
+        close: () => {},
+      }),
+      reply: async () => {},
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      now: () => 1000,
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_more_1",
+        metadata: {
+          pick: { kind: "after", id: "msg_50", inclusive: true },
+          full: false,
+          notes: "yes to v2",
+          parentQuoteId: "cmd_prev_1",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(quoteSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pick: { kind: "after", id: "msg_50", inclusive: true },
+        full: false,
+        notes: "yes to v2",
+      }),
+      expect.anything(),
+    );
+
+    expect(outbox).toHaveLength(2);
+    const bodyPayload = JSON.parse(outbox[0]!.payload);
+    expect(bodyPayload.messages[0].text).toContain("📋 /quote more ·");
+
+    const answerPayload = JSON.parse(outbox[1]!.payload);
+    expect(answerPayload.messages[0].text).toContain("new passage(s) from this /quote more (+ earlier in modal)");
+    expect(answerPayload.quote).toMatchObject({
+      v: 1,
+      sessionId: "ses_goose_1",
+      lastReplyId: "msg_99",
+      lastReplyInProgress: true,
+      parentQuoteId: "cmd_prev_1",
+    });
+  });
+
+  it("reports a plain message with preserved notes when older honkd rejects after pick (-32602)", async () => {
+    const replies: string[] = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: async () => {
+          throw new GooseProtocolError(-32602, "unknown variant `after`, expected one of `since`, `prev`, `last`");
+        },
+        close: () => {},
+      }),
+      reply: async (text) => {
+        replies.push(text);
+      },
+      upsertOutbox: () => {},
+      machineId: "devbox",
+      now: () => 1000,
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_old_honkd",
+        metadata: {
+          pick: { kind: "after", id: "msg_50" },
+          full: false,
+          notes: "my note",
+          parentQuoteId: "cmd_prev_1",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("honkd on devbox does not support /quote more yet (needs honk-9qf.31.11).");
+    expect(replies[0]).toContain("my note");
+  });
+
+  it("handles nothing_since on /quote more with and without notes", async () => {
+    const replies: string[] = [];
+    const outbox: UpsertOutboxInput[] = [];
+    let unmatchedNotes: string[] | undefined;
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: async () => ({
+          summary: null,
+          replies: [],
+          notices: [],
+          warnings: [],
+          empty: "nothing_since",
+          model: null,
+          ...(unmatchedNotes ? { unmatchedNotes } : {}),
+        }),
+        close: () => {},
+      }),
+      reply: async (text) => {
+        replies.push(text);
+      },
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      now: () => 1000,
+    });
+
+    // Without notes: plain reply, no new outbox row
+    await handler(
+      makeMessage({
+        commandId: "cmd_empty_no_notes",
+        metadata: {
+          pick: { kind: "after", id: "msg_50" },
+          full: false,
+          parentQuoteId: "cmd_prev_1",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(replies).toEqual(["No new replies since your last /quote."]);
+    expect(outbox).toHaveLength(0);
+
+    // With notes: preserves parentQuoteId and lastReplyId on StoredQuote so earlier modal carries forward
+    unmatchedNotes = ["extra note"];
+    await handler(
+      makeMessage({
+        commandId: "cmd_empty_with_notes",
+        metadata: {
+          pick: { kind: "after", id: "msg_50", inclusive: true },
+          full: false,
+          notes: "extra note",
+          parentQuoteId: "cmd_prev_1",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(outbox).toHaveLength(2);
+    const answerPayload = JSON.parse(outbox[1]!.payload);
+    expect(answerPayload.quote).toMatchObject({
+      v: 1,
+      sessionId: "ses_goose_1",
+      passages: [],
+      unmatchedNotes: ["extra note"],
+      lastReplyId: "msg_50",
+      lastReplyInProgress: true,
+      parentQuoteId: "cmd_prev_1",
     });
   });
 });

@@ -26,6 +26,7 @@ describe("buildAnswerModal", () => {
     const view = buildAnswerModal("quote_123", "C_CHAN", stored);
     expect(view.type).toBe("modal");
     expect(view.callback_id).toBe("quote_answer");
+    expect(view.notify_on_close).toBe(true);
     expect(view.private_metadata).toBe(JSON.stringify({ quoteId: "quote_123", channelId: "C_CHAN" }));
     expect(view.title).toEqual({ type: "plain_text", text: "Answer quote" });
     expect(view.submit).toEqual({ type: "plain_text", text: "Send" });
@@ -44,9 +45,32 @@ describe("buildAnswerModal", () => {
       type: "input",
       block_id: "a1",
       optional: true,
+      dispatch_action: true,
       label: { type: "plain_text", text: "Your answer to [1]" },
-      element: { type: "plain_text_input", action_id: "answer", multiline: true },
+      element: {
+        type: "plain_text_input",
+        action_id: "answer",
+        multiline: true,
+        dispatch_action_config: { trigger_actions_on: ["on_character_entered"] },
+      },
     });
+  });
+
+  it("labels saved-draft prefills differently from notes-derived prefills", () => {
+    const stored: StoredQuote = {
+      v: 1,
+      sessionId: "ses_draft",
+      passages: [
+        { header: "# H1", lines: ["q1"], first: true, prefill: "my typed draft", prefillSource: "draft" },
+        { header: "# H2", lines: ["q2"], first: true, prefill: "from notes", prefillSource: "notes" },
+      ],
+      total: 2,
+    };
+    const view = buildAnswerModal("q_draft", "C1", stored);
+    const a1 = view.blocks.find((b) => b.type === "input" && b.block_id === "a1");
+    const a2 = view.blocks.find((b) => b.type === "input" && b.block_id === "a2");
+    expect(a1 && a1.type === "input" ? a1.label.text : null).toBe("Your answer to [1] (saved draft)");
+    expect(a2 && a2.type === "input" ? a2.label.text : null).toBe("Your answer to [2] (draft from notes)");
   });
 
   it("builds modal view JSON for 3 passages with first/continuation headers", () => {

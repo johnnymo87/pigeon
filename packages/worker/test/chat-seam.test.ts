@@ -424,8 +424,69 @@ describe("parseChatCommand", () => {
     expect(parseChatCommand("/quote ses_e7128 approve")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quote full 0")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quote --")).toEqual({ kind: "usage", command: "quote" });
+    expect(parseChatCommand("/quote more --")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quotex")).toBeNull();
-    expect(SESSION_COMMAND_USAGE_TEXT).toContain("/quote [<session-id>] [N|prev|full]");
+    expect(SESSION_COMMAND_USAGE_TEXT).toContain("/quote [<session-id>] [N|prev|more|full]");
+  });
+
+  it("parses /quote more variants with optional full, target, and notes", () => {
+    expect(parseChatCommand("/quote more")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote more full")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote full more")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote more all")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote more -- ask Sam\nfix tests")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: false,
+      notes: "ask Sam\nfix tests",
+    });
+    expect(parseChatCommand("/quote more\nask Sam\nfix tests")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: false,
+      notes: "ask Sam\nfix tests",
+    });
+    expect(parseChatCommand("/quote more all the things")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: false,
+      notes: "all the things",
+    });
+    expect(parseChatCommand("/quote more full -- check logs")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: true,
+      notes: "check logs",
+    });
+    expect(parseChatCommand("/quote gse_12345678 more -- ship it")).toEqual({
+      kind: "quote",
+      pick: { kind: "more" },
+      full: false,
+      target: "gse_12345678",
+      notes: "ship it",
+    });
+    expect(parseChatCommand("/quote -- more")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "more",
+    });
   });
 
   it("SESSION_REF_RE matches full ids and >=8-char prefixes only", () => {

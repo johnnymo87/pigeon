@@ -340,4 +340,77 @@ describe("isValidQuotePick and isValidQuoteMetadata", () => {
       ).toThrow(/skippedSinceLastPrompt/);
     }
   });
+
+  it("parses optional lastReplyId and rejects malformed values", () => {
+    const withId = parseQuoteResult({
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: null,
+      lastReplyId: "msg_abc123",
+    });
+    expect(withId.lastReplyId).toBe("msg_abc123");
+
+    const withNull = parseQuoteResult({
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: null,
+      lastReplyId: null,
+    });
+    expect(withNull.lastReplyId).toBeUndefined();
+
+    for (const bad of ["", 123, {}, []]) {
+      expect(() =>
+        parseQuoteResult({
+          summary: null,
+          replies: [],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: null,
+          lastReplyId: bad,
+        }),
+      ).toThrow(/lastReplyId/);
+    }
+  });
+});
+
+describe("after pick & parentQuoteId validation", () => {
+  it("accepts valid after picks and rejects malformed ones", () => {
+    expect(isValidQuotePick({ kind: "after", id: "msg_1" })).toBe(true);
+    expect(isValidQuotePick({ kind: "after", id: "msg_1", inclusive: true })).toBe(true);
+    expect(isValidQuotePick({ kind: "after", id: "msg_1", inclusive: false })).toBe(true);
+    expect(isValidQuotePick({ kind: "after", id: "" })).toBe(false);
+    expect(isValidQuotePick({ kind: "after" })).toBe(false);
+    expect(isValidQuotePick({ kind: "after", id: "msg_1", inclusive: "yes" })).toBe(false);
+  });
+
+  it("validates optional parentQuoteId on metadata", () => {
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "after", id: "msg_1" },
+        full: false,
+        parentQuoteId: "cmd_prev",
+      }),
+    ).toBe(true);
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "after", id: "msg_1" },
+        full: false,
+        parentQuoteId: "",
+      }),
+    ).toBe(false);
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "after", id: "msg_1" },
+        full: false,
+        parentQuoteId: 42,
+      }),
+    ).toBe(false);
+  });
 });

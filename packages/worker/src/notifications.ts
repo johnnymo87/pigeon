@@ -16,6 +16,10 @@ import { hasButtons, resolveMentionKeyboard } from "./mention-links";
 import {
   isValidStoredQuote,
   extractQuoteIdFromReplyMarkup,
+  getQuote,
+  getQuoteDraft,
+  markQuoteSuperseded,
+  mergeWithParentQuote,
   putQuote,
   MAX_QUOTE_PAYLOAD_CHARS,
   type StoredQuote,
@@ -541,9 +545,28 @@ export async function handleSendNotification(
     let lastSendWasRich = false;
     let richError: unknown;
 
-    // Store /quote modal data before posting (so the button never exists without its data; pigeon-14uk)
+    // Store /quote modal data before posting (so the button never exists without its data; pigeon-14uk).
+    // For /quote more (pigeon-woy2), merge with the parent quote and any saved draft (unless submitted),
+    // and supersede the parent quote so its old Answer button cannot double-send carried answers.
     if (quoteToStore && quoteIdToStore) {
-      await putQuote(db, quoteIdToStore, quoteToStore);
+      let quoteFinal = quoteToStore;
+      let mergedParentId: string | null = null;
+      if (quoteToStore.parentQuoteId) {
+        const parent = await getQuote(db, quoteToStore.parentQuoteId);
+        if (parent && parent.sessionId === sessionId) {
+          const parentState = await getQuoteDraft(db, quoteToStore.parentQuoteId);
+          const canMerge =
+            parentState?.submittedAt == null && parentState?.supersededBy == null;
+          quoteFinal = mergeWithParentQuote(quoteToStore, parent, parentState);
+          if (canMerge) {
+            mergedParentId = quoteToStore.parentQuoteId;
+          }
+        }
+      }
+      await putQuote(db, quoteIdToStore, quoteFinal);
+      if (mergedParentId) {
+        await markQuoteSuperseded(db, mergedParentId, quoteIdToStore);
+      }
     }
 
     // Buttons to the topics of sessions the text mentions (pigeon-ylx3), unless the caller sent
