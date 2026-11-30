@@ -9,6 +9,7 @@ import { NON_TURN_TIMEOUT_MS } from "./session-runner";
 import {
   QuoteUnsupportedError,
   isValidQuoteMetadata,
+  type QuotePick,
   type QuoteRequest,
   type QuoteResult,
   type StoredQuote,
@@ -63,26 +64,66 @@ function withPreservedNotes(text: string, notes: string | undefined): string {
   return `${text}\n\nYour notes (copy before retrying):\n${defuseBroadcasts(notes)}`;
 }
 
+function formatPick(pick: QuotePick): string {
+  return pick.kind === "last" ? `last:${pick.n}` : pick.kind;
+}
+
+function countNonEmptyLines(notes: string | undefined): number {
+  if (!notes) return 0;
+  return notes.split(/\r?\n/).filter((line) => line.trim() !== "").length;
+}
+
 export function createQuoteHandler(
   deps: QuoteHandlerDeps,
 ): (msg: QuoteMessage) => Promise<void> {
   const seenCommandIds = new Map<string, number>();
   const nowFn = deps.now ?? Date.now;
-  const log = deps.log ?? ((m: string, ...args: unknown[]) => console.log(`[quote-command] ${m}`, ...args));
+  const log =
+    deps.log ??
+    ((m: string, ...args: unknown[]) =>
+      console.log(
+        `[quote-command] ${m}`,
+        ...args.map((a) => (a !== null && typeof a === "object" ? JSON.stringify(a) : a)),
+      ));
 
   async function run(msg: QuoteMessage): Promise<void> {
+    const startedAt = nowFn();
+    const pick = msg.metadata!.pick;
+    const pickStr = formatPick(pick);
+    const full = msg.metadata!.full;
     const notes =
       typeof msg.metadata!.notes === "string" && msg.metadata!.notes.trim() !== ""
         ? msg.metadata!.notes.trim()
         : undefined;
+    const notesChars = notes ? notes.length : 0;
+    const notesLines = countNonEmptyLines(notes);
 
     const session = deps.getSession(msg.sessionId);
     if (!session) {
+      log("rejected", {
+        commandId: msg.commandId,
+        sessionId: msg.sessionId,
+        reason: "session_not_found",
+        pick: pickStr,
+        full,
+        notesChars,
+        notesLines,
+      });
       await sendReply(withPreservedNotes("Session not found", notes), msg, deps);
       return;
     }
 
     if (session.backendKind !== GOOSE_BACKEND_KIND) {
+      log("rejected", {
+        commandId: msg.commandId,
+        sessionId: session.sessionId,
+        reason: "unsupported_backend",
+        backendKind: session.backendKind,
+        pick: pickStr,
+        full,
+        notesChars,
+        notesLines,
+      });
       await sendReply(
         withPreservedNotes("/quote works only for goose sessions for now.", notes),
         msg,
@@ -92,6 +133,15 @@ export function createQuoteHandler(
     }
 
     if (!session.backendEndpoint) {
+      log("rejected", {
+        commandId: msg.commandId,
+        sessionId: session.sessionId,
+        reason: "missing_endpoint",
+        pick: pickStr,
+        full,
+        notesChars,
+        notesLines,
+      });
       await sendReply(
         withPreservedNotes(`Session ${msg.sessionId} has no backendEndpoint.`, notes),
         msg,
@@ -100,8 +150,20 @@ export function createQuoteHandler(
       return;
     }
 
+    const backendSessionId = backendSessionIdOf(session);
     const coord = coordinatorProgramOf(session);
     const tag = coord && "program" in coord ? coord.program : undefined;
+
+    log("start", {
+      commandId: msg.commandId,
+      sessionId: session.sessionId,
+      backendSessionId,
+      pick: pickStr,
+      full,
+      ...(tag ? { tag } : {}),
+      notesChars,
+      notesLines,
+    });
 
     const client = deps.createClient(
       session.backendEndpoint,
@@ -109,9 +171,22 @@ export function createQuoteHandler(
     );
 
     let result: QuoteResult;
+    let rpcMs = 0;
     try {
       await withDeadline(client.connect(), NON_TURN_TIMEOUT_MS, "connect");
       if (!client.isHonk) {
+        log("rejected", {
+          commandId: msg.commandId,
+          sessionId: session.sessionId,
+          backendSessionId,
+          reason: "not_honk",
+          pick: pickStr,
+          full,
+          ...(tag ? { tag } : {}),
+          notesChars,
+          notesLines,
+          elapsedMs: Math.max(0, nowFn() - startedAt),
+        });
         await sendReply(
           withPreservedNotes("this session is on bare goose, not honkd; /quote needs honkd", notes),
           msg,
@@ -120,18 +195,34 @@ export function createQuoteHandler(
         return;
       }
 
+      const rpcStartedAt = nowFn();
       result = await client.quote(
         {
-          sessionId: backendSessionIdOf(session),
-          pick: msg.metadata!.pick,
-          full: msg.metadata!.full,
+          sessionId: backendSessionId,
+          pick,
+          full,
           ...(notes ? { notes } : {}),
           ...(tag ? { tag } : {}),
           quoteId: msg.commandId,
         },
         { timeoutMs: 600_000 },
       );
+      rpcMs = Math.max(0, nowFn() - rpcStartedAt);
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      log("failed", {
+        commandId: msg.commandId,
+        sessionId: session.sessionId,
+        backendSessionId,
+        pick: pickStr,
+        full,
+        ...(tag ? { tag } : {}),
+        notesChars,
+        notesLines,
+        elapsedMs: Math.max(0, nowFn() - startedAt),
+        unsupported: err instanceof QuoteUnsupportedError,
+        error: errMsg,
+      });
       if (err instanceof QuoteUnsupportedError) {
         await sendReply(
           withPreservedNotes(
@@ -142,7 +233,6 @@ export function createQuoteHandler(
           deps,
         );
       } else {
-        const errMsg = err instanceof Error ? err.message : String(err);
         await sendReply(withPreservedNotes(`/quote failed: ${errMsg}`, notes), msg, deps);
       }
       return;
@@ -154,7 +244,7 @@ export function createQuoteHandler(
       }
     }
 
-    const pLabel = pickLabel(msg.metadata!.pick, msg.metadata!.full);
+    const pLabel = pickLabel(pick, full);
 
     // Deploy-skew guard: honkd with honk-9qf.31.8 guarantees that whenever non-empty notes are
     // sent, either at least one passage has a non-empty prefill or unmatchedNotes is non-empty.
@@ -167,24 +257,73 @@ export function createQuoteHandler(
     const rawUnmatched = (result.unmatchedNotes ?? []).filter((n) => n.trim() !== "");
     let effectiveResult = result;
     let effectiveUnmatched = rawUnmatched;
-    if (notes && !hasAnyPrefill && rawUnmatched.length === 0) {
+    const deploySkewFallback = Boolean(notes) && !hasAnyPrefill && rawUnmatched.length === 0;
+    if (deploySkewFallback) {
       effectiveResult = {
         ...result,
         warnings: [
           ...result.warnings,
           `honkd on ${deps.machineId} did not match your notes (may need update); carried them into the Answer form.`,
         ],
-        unmatchedNotes: [notes],
+        unmatchedNotes: [notes!],
       };
-      effectiveUnmatched = [notes];
+      effectiveUnmatched = [notes!];
+    }
+
+    const zeroNotesMatchedInLastN =
+      Boolean(notes) &&
+      !deploySkewFallback &&
+      !full &&
+      pick.kind === "last" &&
+      result.model !== null &&
+      (result.empty === null || result.empty === "nothing_kept") &&
+      result.warnings.length === 0 &&
+      !hasAnyPrefill &&
+      rawUnmatched.length > 0;
+    if (zeroNotesMatchedInLastN && pick.kind === "last") {
+      const rangeHint = `None of your notes matched inside the last ${pick.n} ${pick.n === 1 ? "reply" : "replies"} — if they refer to earlier replies, try /quote (since your last message) or a larger number.`;
+      effectiveResult = {
+        ...effectiveResult,
+        notices: [...effectiveResult.notices, rangeHint],
+      };
     }
 
     const flattened = flattenPassages(effectiveResult);
     const nowTime = nowFn();
+    const elapsedMs = Math.max(0, nowTime - startedAt);
+    const baseCompletedLog = {
+      commandId: msg.commandId,
+      sessionId: session.sessionId,
+      backendSessionId,
+      pick: pickStr,
+      full,
+      ...(tag ? { tag } : {}),
+      elapsedMs,
+      rpcMs,
+      model: effectiveResult.model,
+      empty: effectiveResult.empty,
+      replies: effectiveResult.replies.length,
+      passages: flattened.length,
+      notesChars,
+      notesLines,
+      deploySkewFallback,
+      zeroNotesMatchedInLastN,
+      warningsCount: effectiveResult.warnings.length,
+      noticesCount: effectiveResult.notices.length,
+    };
 
     if (effectiveResult.empty || flattened.length === 0) {
       if (effectiveUnmatched.length === 0) {
         await sendReply(emptyText(effectiveResult, pLabel), msg, deps);
+        log("completed", {
+          ...baseCompletedLog,
+          outcome: "empty_reply",
+          cappedPassages: 0,
+          prefilled: 0,
+          unmatched: 0,
+          droppedPrefills: 0,
+          rich: false,
+        });
         return;
       }
 
@@ -245,6 +384,17 @@ export function createQuoteHandler(
         },
         nowTime,
       );
+      log("completed", {
+        ...baseCompletedLog,
+        outcome: "empty_with_unmatched",
+        cappedPassages: 0,
+        prefilled: 0,
+        unmatched: effectiveUnmatched.length,
+        droppedPrefills: 0,
+        rich: false,
+        bodyNotificationId,
+        answerNotificationId,
+      });
       return;
     }
 
@@ -344,6 +494,18 @@ export function createQuoteHandler(
       },
       nowTime,
     );
+
+    log("completed", {
+      ...baseCompletedLog,
+      outcome: "enqueued",
+      cappedPassages: cappedPassages.length,
+      prefilled: prefilledCount,
+      unmatched: allUnmatched.length,
+      droppedPrefills: droppedPrefills.length,
+      rich: richMarkdown !== null,
+      bodyNotificationId,
+      answerNotificationId,
+    });
   }
 
   return async (msg: QuoteMessage): Promise<void> => {
@@ -361,6 +523,11 @@ export function createQuoteHandler(
     seenCommandIds.set(msg.commandId, now);
 
     if (!isValidQuoteMetadata(msg.metadata)) {
+      log("rejected", {
+        commandId: msg.commandId,
+        sessionId: msg.sessionId,
+        reason: "malformed_metadata",
+      });
       try {
         await sendReply("Malformed /quote", msg, deps);
       } catch (err) {
@@ -372,9 +539,12 @@ export function createQuoteHandler(
     }
 
     void run(msg).catch((err) => {
-      log(
-        `unhandled error in /quote handler: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      log("failed", {
+        commandId: msg.commandId,
+        sessionId: msg.sessionId,
+        unhandled: true,
+        error: err instanceof Error ? err.message : String(err),
+      });
     });
   };
 }
