@@ -270,7 +270,22 @@ export function createQuoteHandler(
       effectiveUnmatched = [notes!];
     }
 
+    const skippedCount = result.skippedSinceLastPrompt;
+    const trimmed = result.summary !== null || result.empty === "nothing_kept";
+    const skippedRangeHint =
+      Boolean(notes) &&
+      !deploySkewFallback &&
+      trimmed &&
+      rawUnmatched.length > 0 &&
+      typeof skippedCount === "number" &&
+      skippedCount > 0;
+
+    // Fallback when skippedSinceLastPrompt is absent (older honkd, or current honkd when 0
+    // replies since the last prompt were skipped / user never prompted): keep #268's hint
+    // only when zero notes matched in /quote N.
     const zeroNotesMatchedInLastN =
+      !skippedRangeHint &&
+      skippedCount === undefined &&
       Boolean(notes) &&
       !deploySkewFallback &&
       !full &&
@@ -280,7 +295,16 @@ export function createQuoteHandler(
       result.warnings.length === 0 &&
       !hasAnyPrefill &&
       rawUnmatched.length > 0;
-    if (zeroNotesMatchedInLastN && pick.kind === "last") {
+
+    if (skippedRangeHint && typeof skippedCount === "number") {
+      const noun = skippedCount === 1 ? "earlier reply" : "earlier replies";
+      const verb = skippedCount === 1 ? "was" : "were";
+      const hint = `${skippedCount} ${noun} since your last message ${verb} not searched; try /quote`;
+      effectiveResult = {
+        ...effectiveResult,
+        notices: [...effectiveResult.notices, hint],
+      };
+    } else if (zeroNotesMatchedInLastN && pick.kind === "last") {
       const rangeHint = `None of your notes matched inside the last ${pick.n} ${pick.n === 1 ? "reply" : "replies"} — if they refer to earlier replies, try /quote (since your last message) or a larger number.`;
       effectiveResult = {
         ...effectiveResult,
@@ -307,6 +331,8 @@ export function createQuoteHandler(
       notesChars,
       notesLines,
       deploySkewFallback,
+      skippedSinceLastPrompt: effectiveResult.skippedSinceLastPrompt ?? null,
+      skippedRangeHint,
       zeroNotesMatchedInLastN,
       warningsCount: effectiveResult.warnings.length,
       noticesCount: effectiveResult.notices.length,
