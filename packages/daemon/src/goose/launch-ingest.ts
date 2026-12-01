@@ -52,8 +52,18 @@ export interface GooseLaunchRunner {
 export interface GooseMintClient {
   connect(): Promise<void>;
   newSession(cwd: string): Promise<string>;
+  /** Needed only for `/launch --model`; see GooseAcpClient.setModel. */
+  setModel?(sessionId: string, model: string): Promise<void>;
   close(): void;
 }
+
+/**
+ * Keeps an explicitly chosen model from being moved by the fleet model switch
+ * (eng-agent-platform `model-switch pin <session>`, a hold). Called with
+ * `goose:<native id>`. MUST NOT THROW: returns the line to show in chat, or
+ * null when there is nothing worth saying (no model-switch on this machine).
+ */
+export type GooseModelHolder = (target: string, model: string) => Promise<string | null>;
 
 export interface GooseLaunchInput {
   commandId: string;
@@ -107,6 +117,14 @@ export interface GooseLaunchInput {
    * best-effort: a throw is logged and swallowed. Absent: nothing is opened.
    */
   autoAttach?: (target: string) => void;
+  /**
+   * `/launch --model <id>`: the session's starting model, set with
+   * `session/set_config_option` before the first prompt. A model goose refuses
+   * leaves the session unprompted, so no turn runs on a model nobody asked for.
+   */
+  model?: string;
+  /** Holds an explicit `model` against the fleet model switch. Absent: no hold. */
+  holdModel?: GooseModelHolder | null;
   /** Injected for tests. */
   reachability?: typeof classifyReachability;
   mintPigeonId?: () => string;
@@ -203,6 +221,34 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
     return;
   }
   // The session exists from here on. Everything below reports; nothing throws.
+
+  // An explicit model goes on BEFORE anything can prompt the session, on the
+  // client that minted it. A refusal (or a serve too old to switch) stops the
+  // launch here rather than running the first turn on the default model while
+  // the human believes it ran on the one they named. The goose session is left
+  // inert, exactly like the extension-refusal orphan above, and is named.
+  if (input.model !== undefined) {
+    let modelError: string | undefined;
+    if (!client.setModel) {
+      modelError = "this daemon's goose client cannot switch models";
+    } else {
+      try {
+        await withDeadline(client.setModel(backendSessionId, input.model), timeoutMs, "set model");
+      } catch (err) {
+        modelError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (modelError !== undefined) {
+      try { client.close(); } catch { /* as above */ }
+      console.warn(`[goose-launch] commandId=${input.commandId} could not set model ${input.model} on ${backendSessionId}: ${modelError}`);
+      await sendChatReply(
+        chatId,
+        `Could not start a goose session${machineLabel} on model ${input.model}: ${modelError}\n` +
+          `Nothing was prompted (goose id ${backendSessionId} is left unused). Check the id against /model in honk chat, or launch without --model.`,
+      );
+      return;
+    }
+  }
   try { client.close(); } catch { /* as above */ }
 
   // --- After the mint. A throw here would duplicate the session, so this
@@ -263,6 +309,18 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   // opencode path, so bookkeeping never delays the turn; session-tags joins
   // costs at read time, so a tag written a second late still covers every
   // dollar. Never throws (see tagLaunchedSession).
+  // An explicit model is a choice, so it is held against the fleet model
+  // switch, which would otherwise move this worker session to the fleet
+  // default at its next cold-cache boundary. After the prompt, like tagging.
+  let holdLine: string | null = null;
+  if (sessionId !== undefined && input.model !== undefined && input.holdModel) {
+    try {
+      holdLine = await input.holdModel(`goose:${backendSessionId}`, input.model);
+    } catch (err) {
+      holdLine = `\u26A0\uFE0F model hold failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
   let tagLine: string | null = null;
   if (sessionId !== undefined && (input.tag !== undefined || input.inheritFromSessionId !== undefined)) {
     const pigeonId = sessionId;
@@ -293,7 +351,7 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       // human must be able to reach it rather than be told the launch "failed"
       // and leave it orphaned.
       const idPart = sessionId ? ` (session ${sessionId}, goose id ${backendSessionId})` : ` (goose id ${backendSessionId})`;
-      const tagPart = tagLine ? `\n\u{1F3F7} ${tagLine}` : "";
+      const tagPart = (tagLine ? `\n\u{1F3F7} ${tagLine}` : "") + (holdLine ? `\n${holdLine}` : "");
       await sendChatReply(chatId, `The goose session was created${machineLabel}${idPart}, but ${failure}${tagPart}`);
       return;
     }
@@ -307,6 +365,10 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       // pigeon's id means nothing outside pigeon.
       .append("\n\u{1FABF} goose id ")
       .appendCode(backendSessionId);
+    if (input.model !== undefined) {
+      builder.append("\n\u{1F916} model ").appendCode(input.model);
+      if (holdLine) builder.append(` (${holdLine})`);
+    }
     if (tagLine) builder.append(`\n\u{1F3F7} ${tagLine}`);
     const msg = builder
       // Deliberately NOT the opencode path's "the pigeon plugin will notify

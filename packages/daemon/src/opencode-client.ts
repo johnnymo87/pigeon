@@ -337,9 +337,15 @@ export class OpencodeClient {
     sessionId: string,
     directory: string,
     prompt: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; model?: string },
   ): Promise<void> {
     this.injectedPrompts?.record(sessionId, hashPrompt(prompt));
+    // `provider/model`, split at the FIRST slash as the plugin does for /model:
+    // the model half may itself carry `@default` (Vertex Claude).
+    const slash = opts?.model ? opts.model.indexOf("/") : -1;
+    const model = opts?.model && slash > 0
+      ? { providerID: opts.model.slice(0, slash), modelID: opts.model.slice(slash + 1) }
+      : undefined;
     return this.request(
       `${this.baseUrl}/session/${sessionId}/prompt_async`,
       {
@@ -348,7 +354,7 @@ export class OpencodeClient {
           "x-opencode-directory": directory,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ parts: [{ type: "text", text: prompt }] }),
+        body: JSON.stringify({ parts: [{ type: "text", text: prompt }], ...(model ? { model } : {}) }),
       },
       (response) => {
         if (!response.ok) {

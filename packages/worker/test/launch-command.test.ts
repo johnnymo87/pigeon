@@ -251,3 +251,54 @@ describe("parseLaunchMessage --backend", () => {
     expect(LAUNCH_USAGE_TEXT).toContain("goose");
   });
 });
+
+describe("parseLaunchMessage --model", () => {
+  it("parses --model alone and alongside the other flags, in any order", () => {
+    expect(parseLaunchMessage("/launch macbook pigeon --model gemini-4-neon fix it")).toEqual({
+      kind: "launch",
+      machineId: "macbook",
+      directory: "pigeon",
+      model: "gemini-4-neon",
+      prompt: "fix it",
+    });
+    expect(
+      parseLaunchMessage("/launch macbook pigeon --backend opencode --model google-vertex-anthropic/claude-opus-5-5@default --tag fbm fix it"),
+    ).toEqual({
+      kind: "launch",
+      machineId: "macbook",
+      directory: "pigeon",
+      backend: "opencode",
+      model: "google-vertex-anthropic/claude-opus-5-5@default",
+      tag: "fbm",
+      prompt: "fix it",
+    });
+  });
+
+  it("omits model when not given, so an ordinary launch's shape is unchanged", () => {
+    expect(parseLaunchMessage("/launch macbook pigeon fix it")).not.toHaveProperty("model");
+  });
+
+  it("answers usage for --model with no value, no prompt, a repeat, or a non-id value", () => {
+    expect(parseLaunchMessage("/launch macbook pigeon --model")).toEqual({ kind: "usage" });
+    expect(parseLaunchMessage("/launch macbook pigeon --model gemini-4-neon")).toEqual({ kind: "usage" });
+    expect(parseLaunchMessage("/launch macbook pigeon --model a --model b go")).toMatchObject({ kind: "usage", reason: expect.stringContaining("twice") });
+    expect(parseLaunchMessage("/launch macbook pigeon --model \"neon\" go")).toMatchObject({ kind: "usage", reason: expect.stringContaining("not a model id") });
+    expect(parseLaunchMessage("/launch macbook pigeon --model=neon go")).toEqual({ kind: "usage" });
+  });
+
+  it("does not treat --model later in the prompt as a flag", () => {
+    expect(parseLaunchMessage("/launch macbook pigeon explain the --model flag")).toEqual({
+      kind: "launch",
+      machineId: "macbook",
+      directory: "pigeon",
+      prompt: "explain the --model flag",
+    });
+  });
+
+  it("documents --model and example ids for both backends in the usage text", () => {
+    expect(LAUNCH_USAGE_TEXT).toContain("--model <model>");
+    expect(LAUNCH_USAGE_TEXT).toContain("gemini-4-neon");
+    expect(LAUNCH_USAGE_TEXT).toContain("claude-opus-5-5");
+    expect(LAUNCH_USAGE_TEXT).toContain("provider/model");
+  });
+});

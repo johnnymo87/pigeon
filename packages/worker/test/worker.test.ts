@@ -2504,6 +2504,28 @@ describe("poll and ack endpoints", () => {
     expect(body.tag).toBeUndefined();
   });
 
+  it("handlePollNext forwards the model for a launch carrying one, and omits it otherwise", async () => {
+    const now = Date.now();
+    await env.DB.prepare(
+      `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, metadata_json, status, created_at)
+       VALUES (?, ?, NULL, 'launch', ?, ?, ?, ?, 'pending', ?)`,
+    ).bind("launch-cmd-model-1", "machine-launch-model", "run all tests", "8248645256", "/home/dev/project",
+           JSON.stringify({ model: "claude-opus-5-5" }), now).run();
+
+    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-model/next"), "machine-launch-model");
+    const body = await res.json() as Record<string, unknown>;
+    expect(body.commandType).toBe("launch");
+    expect(body.model).toBe("claude-opus-5-5");
+
+    await env.DB.prepare(
+      `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, status, created_at)
+       VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
+    ).bind("launch-cmd-model-2", "machine-launch-nomodel", "run all tests", "8248645256", "/home/dev/project", now).run();
+    const res2 = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-nomodel/next"), "machine-launch-nomodel");
+    const body2 = await res2.json() as Record<string, unknown>;
+    expect("model" in body2).toBe(false);
+  });
+
   it("handlePollNext returns command JSON for kill type", async () => {
     const now = Date.now();
     await env.DB.prepare(

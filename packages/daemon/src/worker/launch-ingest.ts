@@ -91,6 +91,12 @@ export interface LaunchCommandInput {
    * way, and this must not cost the confirmation message.
    */
   onTagged?: (sessionId: string) => void;
+  /**
+   * `/launch --model provider/model`. Checked against the serve's provider
+   * list BEFORE anything is created, then sent with the first prompt; opencode
+   * keeps a session on the model of its last prompt, so it sticks.
+   */
+  model?: string;
   sendChatReply: (chatId: string, text: string, entities?: ChatEntity[]) => Promise<void>;
   /** Injected for tests; defaults to node child_process.spawn. */
   spawn?: (cmd: string, args: ReadonlyArray<string>, opts?: { stdio?: "ignore" | "inherit" | "pipe" | Array<"ignore" | "inherit" | "pipe" | number>; detached?: boolean }) => ChildProcess;
@@ -324,6 +330,8 @@ export interface LaunchStartInput {
    */
   resolveOwnerClient?: (sessionId: string, opts?: { avoidEndpoints?: string[] }) => OpencodeClient | undefined;
   budgets?: { healthMs: number; createMs: number; promptMs: number };  // remote launches pass 5000/20000/20000
+  /** `provider/model` for the first prompt; absent means the serve's default. */
+  model?: string;
   onCreated?: (sessionId: string) => void;   // called synchronously right after createSession returns, before sendPrompt
   /**
    * Clients for the pool's currently healthy serves, in the order to try
@@ -500,7 +508,12 @@ export async function startSession(input: LaunchStartInput): Promise<LaunchStart
   }
   try {
     if (input.budgets) {
-      await owner.sendPrompt(session.id, input.directory, input.prompt, { timeoutMs: input.budgets.promptMs });
+      await owner.sendPrompt(session.id, input.directory, input.prompt, {
+        timeoutMs: input.budgets.promptMs,
+        ...(input.model !== undefined ? { model: input.model } : {}),
+      });
+    } else if (input.model !== undefined) {
+      await owner.sendPrompt(session.id, input.directory, input.prompt, { model: input.model });
     } else {
       await owner.sendPrompt(session.id, input.directory, input.prompt);
     }
@@ -583,10 +596,47 @@ export function autoAttach(
   }
 }
 
+/**
+ * Why `/launch --model` cannot run on this opencode serve, or null if it can.
+ *
+ * Checked before the create, so a typo costs a reply instead of a session
+ * running on the default model. Unlike `/model`, the provider allowlist is not
+ * applied: a launch is the human naming a model on purpose, and the check that
+ * matters is that the serve can actually route it.
+ */
+export async function checkOpencodeModel(
+  client: Pick<OpencodeClient, "listProviders">,
+  model: string,
+): Promise<string | null> {
+  const slash = model.indexOf("/");
+  if (slash <= 0 || slash === model.length - 1) {
+    return `opencode takes --model as provider/model (e.g. google-vertex-anthropic/claude-opus-5-5@default), not "${model}". A bare id like gemini-4-neon is a goose model: add --backend goose.`;
+  }
+  let providers: Awaited<ReturnType<OpencodeClient["listProviders"]>>;
+  try {
+    providers = await client.listProviders();
+  } catch (err) {
+    return `could not check model ${model} against the serve: ${formatDetail(err)}`;
+  }
+  const provider = providers.all.find((p) => p.id === model.slice(0, slash));
+  if (!provider || !(model.slice(slash + 1) in provider.models)) {
+    return `opencode does not know model ${model}. /model in any opencode session lists the ones it does.`;
+  }
+  return null;
+}
+
 export async function ingestLaunchCommand(input: LaunchCommandInput): Promise<void> {
   const { commandId, prompt, chatId, machineId, opencodeClient, sendChatReply } = input;
   const directory = resolveHome(expandShorthand(input.directory));
   const machineLabel = machineId ? ` on ${machineId}` : "";
+
+  if (input.model !== undefined) {
+    const refusal = await checkOpencodeModel(opencodeClient, input.model);
+    if (refusal) {
+      await sendChatReply(chatId, `Did not launch${machineLabel}: ${refusal}`);
+      return;
+    }
+  }
 
   const outcome = await startSession({
     directory,
@@ -594,6 +644,7 @@ export async function ingestLaunchCommand(input: LaunchCommandInput): Promise<vo
     opencodeClient,
     resolveOwnerClient: input.resolveOwnerClient,
     ...(input.createClients ? { createClients: input.createClients } : {}),
+    ...(input.model !== undefined ? { model: input.model } : {}),
   });
 
   if (outcome.outcome === "refused") {
@@ -631,6 +682,9 @@ export async function ingestLaunchCommand(input: LaunchCommandInput): Promise<vo
       .appendCode(sessionId)
       .append("\n📂 ")
       .appendCode(directory);
+    if (input.model !== undefined) {
+      builder.append("\n🤖 model ").appendCode(input.model);
+    }
     if (tagLine) {
       builder.append(`\n🏷 ${tagLine}`);
     }

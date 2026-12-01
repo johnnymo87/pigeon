@@ -69,6 +69,7 @@ import { webSocketTransport } from "./goose/ws-transport.js";
 import { createQuoteHandler } from "./goose/quote-command.js";
 import { ingestGooseLaunchCommand } from "./goose/launch-ingest.js";
 import { launchGooseWithHonk, resolveHonkBin } from "./goose/honk-launch.js";
+import { resolveModelHolder } from "./goose/model-hold.js";
 import { GooseRunnerRegistry, GooseSessionRunner } from "./goose/session-runner.js";
 import { recoverGooseTurns } from "./goose/recover-inflight.js";
 import { executeGooseKill } from "./goose/kill-control.js";
@@ -796,6 +797,9 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
               // the first prompt, as on the opencode branch below.
               ...(msg.tag !== undefined ? { tag: msg.tag } : {}),
               ...(msg.inheritFromSessionId !== undefined ? { inheritFromSessionId: msg.inheritFromSessionId } : {}),
+              // /launch --model: set before the first prompt, then held against
+              // the fleet model switch where this machine has one.
+              ...(msg.model !== undefined ? { model: msg.model, holdModel: resolveModelHolder(config.modelSwitchBin) } : {}),
               runOcTags: resolveRunOcTags(),
               runOcTagsWhich: resolveRunOcTags(INHERIT_WHICH_TIMEOUT_MS),
               onTagged: (sessionId: string) => tagResolver.refreshNow(sessionId),
@@ -844,6 +848,9 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
             // Its `oc-tags which` gets the short budget; the `set` that may
             // follow uses the ordinary runner.
             ...(msg.inheritFromSessionId !== undefined ? { inheritFromSessionId: msg.inheritFromSessionId } : {}),
+            // /launch --model: validated against this serve's providers before
+            // anything is created, then sent with the first prompt.
+            ...(msg.model !== undefined ? { model: msg.model } : {}),
             // Maps a goose context session to goose:<native>, and spots a
             // stall-watch coordinator so its program is inherited instead.
             sessions: storage.sessions,

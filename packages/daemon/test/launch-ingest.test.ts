@@ -1664,3 +1664,42 @@ describe("startSession create failover (createClients)", () => {
     expect(b.createSession).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("ingestLaunchCommand --model", () => {
+  const providers = {
+    all: [{ id: "google-vertex-anthropic", models: { "claude-opus-5-5@default": {} } }],
+    default: {},
+    connected: [],
+  };
+
+  it("checks the model, sends it with the first prompt, and names it in the confirmation", async () => {
+    const input = makeInput({ model: "google-vertex-anthropic/claude-opus-5-5@default" });
+    (input.opencodeClient as unknown as { listProviders: unknown }).listProviders = vi.fn().mockResolvedValue(providers);
+    await ingestLaunchCommand(input);
+    expect(input.opencodeClient.sendPrompt).toHaveBeenCalledWith(
+      "sess-123",
+      "/home/user/project",
+      "Write a hello world program",
+      { model: "google-vertex-anthropic/claude-opus-5-5@default" },
+    );
+    const reply = (input.sendChatReply as ReturnType<typeof vi.fn>).mock.calls[0]![1] as string;
+    expect(reply).toContain("model google-vertex-anthropic/claude-opus-5-5@default");
+  });
+
+  it("refuses an unknown model before creating anything", async () => {
+    const input = makeInput({ model: "google-vertex-anthropic/nope" });
+    (input.opencodeClient as unknown as { listProviders: unknown }).listProviders = vi.fn().mockResolvedValue(providers);
+    await ingestLaunchCommand(input);
+    expect(input.opencodeClient.createSession).not.toHaveBeenCalled();
+    const reply = (input.sendChatReply as ReturnType<typeof vi.fn>).mock.calls[0]![1] as string;
+    expect(reply).toContain("does not know model google-vertex-anthropic/nope");
+  });
+
+  it("refuses a bare goose-style id and points at --backend goose", async () => {
+    const input = makeInput({ model: "gemini-4-neon" });
+    await ingestLaunchCommand(input);
+    expect(input.opencodeClient.createSession).not.toHaveBeenCalled();
+    const reply = (input.sendChatReply as ReturnType<typeof vi.fn>).mock.calls[0]![1] as string;
+    expect(reply).toContain("--backend goose");
+  });
+});

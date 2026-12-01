@@ -458,3 +458,85 @@ describe("ingestGooseLaunchCommand", () => {
     });
   });
 });
+
+describe("ingestGooseLaunchCommand --model", () => {
+  function withModelClient(setModel: (sid: string, model: string) => Promise<void>) {
+    const calls: string[] = [];
+    return {
+      calls,
+      createMintClient: () => ({
+        connect: async () => {},
+        newSession: async () => "20261130_1",
+        setModel: async (sid: string, model: string) => { calls.push(`${sid}=${model}`); await setModel(sid, model); },
+        close: () => { calls.push("close"); },
+      }),
+    };
+  }
+
+  it("sets the model on the minted session BEFORE the first prompt, then holds it", async () => {
+    const order: string[] = [];
+    const c = withModelClient(async () => { order.push("set"); });
+    const held: Array<[string, string]> = [];
+    const h = harness({
+      model: "claude-opus-5-5",
+      createMintClient: c.createMintClient,
+      holdModel: async (target, model) => { held.push([target, model]); return "held: the fleet model switch will not move it"; },
+      runnerFor: () => ({ deliver: async () => { order.push("prompt"); return { ok: true as const }; } }),
+    });
+    await ingestGooseLaunchCommand(h.input);
+    expect(c.calls).toEqual(["20261130_1=claude-opus-5-5", "close"]);
+    expect(order).toEqual(["set", "prompt"]);
+    expect(held).toEqual([["goose:20261130_1", "claude-opus-5-5"]]);
+    expect(h.replies[0]).toContain("model claude-opus-5-5");
+    expect(h.replies[0]).toContain("held");
+    h.storage.db.close();
+  });
+
+  it("does not prompt (or register) a session whose model goose refused, and says so", async () => {
+    const c = withModelClient(async () => { throw new Error("unknown model nope"); });
+    const h = harness({ model: "nope", createMintClient: c.createMintClient, holdModel: async () => "held" });
+    await ingestGooseLaunchCommand(h.input);
+    expect(h.prompted).toEqual([]);
+    expect(h.started).toEqual([]);
+    expect(h.storage.sessions.get("gse_fixed")).toBeFalsy();
+    expect(c.calls).toContain("close");
+    expect(h.replies).toHaveLength(1);
+    expect(h.replies[0]).toContain("unknown model nope");
+    expect(h.replies[0]).toContain("20261130_1");
+    expect(h.replies[0]).toContain("Nothing was prompted");
+    h.storage.db.close();
+  });
+
+  it("refuses rather than silently ignoring --model when the client cannot switch models", async () => {
+    const h = harness({ model: "gemini-4-neon" });
+    await ingestGooseLaunchCommand(h.input);
+    expect(h.prompted).toEqual([]);
+    expect(h.replies[0]).toContain("cannot switch models");
+    h.storage.db.close();
+  });
+
+  it("never sets a model or holds anything on an ordinary launch", async () => {
+    const c = withModelClient(async () => {});
+    const hold = vi.fn(async () => "held");
+    const h = harness({ createMintClient: c.createMintClient, holdModel: hold });
+    await ingestGooseLaunchCommand(h.input);
+    expect(c.calls).toEqual(["close"]);
+    expect(hold).not.toHaveBeenCalled();
+    expect(h.replies[0]).not.toContain("model");
+    h.storage.db.close();
+  });
+
+  it("still reports a started session when the hold throws", async () => {
+    const c = withModelClient(async () => {});
+    const h = harness({
+      model: "gemini-4-neon",
+      createMintClient: c.createMintClient,
+      holdModel: async () => { throw new Error("boom"); },
+    });
+    await ingestGooseLaunchCommand(h.input);
+    expect(h.prompted).toHaveLength(1);
+    expect(h.replies[0]).toContain("goose session started");
+    expect(h.replies[0]).toContain("model hold failed: boom");
+    h.storage.db.close();
+  });
+});
