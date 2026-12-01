@@ -127,18 +127,18 @@ describe("DirectSlackAlarm", () => {
 describe("launchCapability", () => {
   const base = {
     remoteLaunchFrom: ["cloudbox"],
-    opencodeClient: true,
+    gooseLauncher: true,
     remoteLaunchClient: true,
     slackAlarmWebhook: true,
   };
-  it("needs only the opencode client, the worker client and the Slack webhook: no chat input", () => {
+  it("needs only the goose launcher, the worker client and the Slack webhook: no opencode or chat input", () => {
     expect(launchCapability(base)).toEqual({ capable: true, missing: [] });
     expect(launchCapability({ ...base, slackAlarmWebhook: false })).toEqual({
       capable: false,
       missing: ["slackAlarmWebhookUrl"],
     });
-    expect(launchCapability({ ...base, opencodeClient: false, remoteLaunchClient: false }).missing).toEqual([
-      "opencodeClient",
+    expect(launchCapability({ ...base, gooseLauncher: false, remoteLaunchClient: false }).missing).toEqual([
+      "gooseLauncher",
       "remoteLaunchClient",
     ]);
     expect(launchCapability({ ...base, remoteLaunchFrom: [] })).toEqual({ capable: false, missing: [] });

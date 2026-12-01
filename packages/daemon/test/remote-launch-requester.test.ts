@@ -755,6 +755,46 @@ describe("RemoteLaunchRequester", () => {
       expect(getSwarmMessages()).toHaveLength(1);
     });
 
+    it("launched result with gse_ session_id inserts launch.result naming the gse_ id", () => {
+      const requester = makeRequester();
+      storage.remoteLaunch.outbound.insert({
+        launchId: "lnch_gse_001",
+        fromSession: "ses_sender123",
+        toMachine: "devbox",
+        directory: "/home/dev/pigeon",
+        requestJson: "{}",
+        createdAt: now,
+      });
+
+      const gseId = "gse_11111111-2222-5333-8444-555555555555";
+      const acks = requester.processResults([
+        {
+          item: "launch_result",
+          from_machine: selfMachineId,
+          result_id: "r:lnch_gse_001",
+          launch_id: "lnch_gse_001",
+          machine: "devbox",
+          outcome: "launched",
+          session_id: gseId,
+          reason: null,
+        },
+      ]);
+      expect(acks).toEqual([
+        {
+          kind: "result",
+          from_machine: selfMachineId,
+          result_id: "r:lnch_gse_001",
+          outcome: "delivered",
+        },
+      ]);
+
+      const messages = getSwarmMessages();
+      expect(messages).toHaveLength(1);
+      expect(messages[0]!.payload).toBe(
+        `REMOTE LAUNCH STARTED: launch lnch_gse_001 started session ${gseId} on devbox in /home/dev/pigeon. Message it with swarm_send to ${gseId}.`,
+      );
+    });
+
     it("correction (r:x unconfirmed then r:x:launched) inserts two rows", () => {
       const requester = makeRequester();
       storage.remoteLaunch.outbound.insert({

@@ -31,6 +31,11 @@ export interface DaemonConfig {
    * minimal PATH that contains none of them.
    */
   ocTagsBin?: string;
+  /**
+   * Explicit path to the honk binary (`PIGEON_HONK_BIN`) used by incoming
+   * `swarm_launch` requests. Optional: probes PATH and well-known profile dirs.
+   */
+  honkBin?: string;
   watchdogIntervalMs: number;
   verifyAfterMs: number;
   stuckAlertMs: number;
@@ -66,8 +71,8 @@ export interface DaemonConfig {
    * refuses in chat if it cannot serve its own default; it never falls back to
    * the other backend. An explicit `--backend` always wins, so `--backend
    * opencode` is the per-launch rollback. Any other value throws at startup.
-   * Human `/launch` only: `swarm_launch` (remote launch) always starts opencode and
-   * does not read this (workstation-6w7i.12).
+   * Human `/launch` only: `swarm_launch` (remote launch) launches Goose sessions via
+   * `honk launch` and does not read this (workstation-i0hi.9).
    */
   launchDefaultBackend: "opencode" | "goose";
   /**
@@ -186,6 +191,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     serveLiveness: env.PIGEON_SERVE_LIVENESS === "self" ? "self" : "http",
     allowedProviders: allowedProviders.length > 0 ? allowedProviders : undefined,
     ocTagsBin: env.PIGEON_OC_TAGS_BIN?.trim() || undefined,
+    honkBin: env.PIGEON_HONK_BIN?.trim() || undefined,
     watchdogIntervalMs: numOr(env.WATCHDOG_INTERVAL_MS, DEFAULT_WATCHDOG_INTERVAL_MS),
     verifyAfterMs: numOr(env.VERIFY_AFTER_MS, DEFAULT_VERIFY_AFTER_MS),
     stuckAlertMs: numOr(env.STUCK_ALERT_MS, DEFAULT_STUCK_ALERT_MS),

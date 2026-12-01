@@ -21,7 +21,7 @@ import { GOOSE_BACKEND_KIND } from "../goose/backend-kind";
 
 export const MACHINE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const LAUNCH_ID_RE = /^[^:\s]{1,128}$/;
-export const SESSION_ID_RE = /^ses_[A-Za-z0-9_-]{8,128}$/;
+export const SESSION_ID_RE = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 export const REQUESTER_ID = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 export const REASON_RE = /^[a-z0-9_]{1,64}$/;
 export const LAUNCH_MAX_DIRECTORY = 512;

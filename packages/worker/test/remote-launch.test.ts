@@ -845,20 +845,20 @@ describe("POST /launch/relay/ack", () => {
     ]);
     expect(ackNoSession.status).toBe(400);
 
-    // launched with gse_ session_id -> 400
-    const ackGseSession = await ack(KEY_B, [
+    // launched with invalid (non-ses_/non-gse_) session_id -> 400
+    const ackBadSession = await ack(KEY_B, [
       {
         kind: "launch",
         from_machine: A,
         launch_id: "launch_rl_0001",
         outcome: "launched",
-        session_id: "gse_rlLaunched01",
+        session_id: "xyz_rlLaunched01",
       },
     ]);
-    expect(ackGseSession.status).toBe(400);
-    expect(await ackGseSession.json()).toMatchObject({
+    expect(ackBadSession.status).toBe(400);
+    expect(await ackBadSession.json()).toMatchObject({
       error: "invalid",
-      detail: "launched requires a valid ses_ session_id",
+      detail: "launched requires a valid ses_ or gse_ session_id",
     });
 
     // refused without reason -> 400
@@ -932,22 +932,9 @@ describe("POST /launch/relay/ack", () => {
       },
     ]);
     expect(ackRefusedBadSession.status).toBe(400);
-
-    // kind launch: gse_ session_id on refused outcome -> 400
-    const ackRefusedGseSession = await ack(KEY_B, [
-      {
-        kind: "launch",
-        from_machine: A,
-        launch_id: "launch_rl_0001",
-        outcome: "refused",
-        reason: "valid_reason",
-        session_id: "gse_rlRefused01",
-      },
-    ]);
-    expect(ackRefusedGseSession.status).toBe(400);
-    expect(await ackRefusedGseSession.json()).toMatchObject({
+    expect(await ackRefusedBadSession.json()).toMatchObject({
       error: "invalid",
-      detail: "session_id must be a valid ses_ session id if present",
+      detail: "session_id must be a valid ses_ or gse_ session id if present",
     });
 
     // kind launch: invalid session_id on unconfirmed outcome -> 400
@@ -1043,6 +1030,55 @@ describe("POST /launch/relay/ack", () => {
     expect(bodyJson.session_id).toBe("ses_rlKept01");
     expect(bodyJson.reason).toBeNull();
     expect(bodyJson.outcome).toBe("launched");
+  });
+
+  it("ack kind launch: gse_ session_id is accepted on launched and unconfirmed outcomes", async () => {
+    await launch(KEY_A, { launch_id: "launch_rl_gse1" });
+    await poll(KEY_B, B, `launch=${A}`);
+
+    const gseId = "gse_11111111-2222-5333-8444-555555555555";
+    const ackRes = await ack(KEY_B, [
+      {
+        kind: "launch",
+        from_machine: A,
+        launch_id: "launch_rl_gse1",
+        outcome: "launched",
+        session_id: gseId,
+      },
+    ]);
+    expect(ackRes.status).toBe(200);
+
+    const launchR = await row(A, "launch_rl_gse1");
+    expect(launchR!.status).toBe("launched");
+    expect(launchR!.session_id).toBe(gseId);
+
+    const pollA = await poll(KEY_A, A, `accept=${B}; failures=1`);
+    expect(pollA.status).toBe(200);
+    const bodyA = (await pollA.json()) as { launches: Array<Record<string, unknown>> };
+    expect(bodyA.launches).toEqual([
+      expect.objectContaining({
+        item: "launch_result",
+        launch_id: "launch_rl_gse1",
+        outcome: "launched",
+        session_id: gseId,
+      }),
+    ]);
+
+    await launch(KEY_A, { launch_id: "launch_rl_gse2" });
+    await poll(KEY_B, B, `launch=${A}`);
+    const gseId2 = "gse_aaaaaaaa-bbbb-5ccc-8ddd-eeeeeeeeeeee";
+    const ackUnconf = await ack(KEY_B, [
+      {
+        kind: "launch",
+        from_machine: A,
+        launch_id: "launch_rl_gse2",
+        outcome: "unconfirmed",
+        session_id: gseId2,
+      },
+    ]);
+    expect(ackUnconf.status).toBe(200);
+    const launchR2 = await row(A, "launch_rl_gse2");
+    expect(launchR2!.session_id).toBe(gseId2);
   });
 
   it("correction while r:<id> still queued: set the launch row expired/unconfirmed and insert a queued r:<id> directly (or via the unconfirmed ack), then ack launched -> still exactly one result row for that launch, body now launched with the session id", async () => {

@@ -68,6 +68,7 @@ import { GooseAcpClient, ownRunPolicy } from "./goose/acp-client.js";
 import { webSocketTransport } from "./goose/ws-transport.js";
 import { createQuoteHandler } from "./goose/quote-command.js";
 import { ingestGooseLaunchCommand } from "./goose/launch-ingest.js";
+import { launchGooseWithHonk, resolveHonkBin } from "./goose/honk-launch.js";
 import { GooseRunnerRegistry, GooseSessionRunner } from "./goose/session-runner.js";
 import { recoverGooseTurns } from "./goose/recover-inflight.js";
 import { executeGooseKill } from "./goose/kill-control.js";
@@ -554,17 +555,16 @@ const remoteLaunchClient = config.workerUrl && config.workerApiKey
   ? new RemoteLaunchClient({ workerUrl: config.workerUrl, apiKey: config.workerApiKey })
   : undefined;
 
-// Launch capability needs the Slack alarm webhook (see launch-capability.ts). A change is
-// logged once.
-const launchCapabilityInputs = {
-  remoteLaunchFrom: config.remoteLaunchFrom,
-  opencodeClient: Boolean(opencodeClient),
-  remoteLaunchClient: Boolean(remoteLaunchClient),
-  slackAlarmWebhook: Boolean(config.slackAlarmWebhookUrl),
-};
+// Launch capability needs Goose (gooseAcpUrl + honk binary), the remote-launch client,
+// and the Slack alarm webhook (see launch-capability.ts). A change is logged once.
 let lastLaunchCapableLog: string | undefined;
 function launchCapableNow(): boolean {
-  const { capable, missing } = launchCapability(launchCapabilityInputs);
+  const { capable, missing } = launchCapability({
+    remoteLaunchFrom: config.remoteLaunchFrom,
+    gooseLauncher: Boolean(config.gooseAcpUrl && resolveHonkBin({ configured: config.honkBin })),
+    remoteLaunchClient: Boolean(remoteLaunchClient),
+    slackAlarmWebhook: Boolean(config.slackAlarmWebhookUrl),
+  });
   if (config.remoteLaunchFrom.length > 0) {
     const line = capable
       ? "[remote-launch] receiving is capable"
@@ -626,11 +626,22 @@ const launchReceiverDeps: LaunchReceiverDeps | undefined = remoteLaunchClient
         return launchCapableNow() ? config.remoteLaunchFrom : [];
       },
       relaySendEnabled: config.swarmRelaySend,
-      ...(opencodeClient ? { opencodeClient } : {}),
-      resolveOwnerClient: clientForSession,
-      createClients: launchCreateClients,
+      ...(config.gooseAcpUrl
+        ? {
+            launchGoose: ({ directory, prompt, tag }) =>
+              launchGooseWithHonk({
+                directory,
+                prompt,
+                tag,
+                pigeonUrl: `http://127.0.0.1:${config.port}`,
+                honkdUrl: config.gooseAcpUrl!,
+                ...(config.gooseAcpToken ? { honkdSecret: config.gooseAcpToken } : {}),
+                ...(config.honkBin ? { honkBin: config.honkBin } : {}),
+              }),
+          }
+        : {}),
+      markRemoteReachable: markGooseRemoteReachable,
       ack: (items) => remoteLaunchClient.ack(items),
-      runOcTags: () => resolveRunOcTags(),
       onTagged: (sessionId: string) => tagResolver.refreshNow(sessionId),
     }
   : undefined;

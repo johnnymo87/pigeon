@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { openStorageDb, type StorageDb } from "../src/storage/database";
-import type { OpencodeClient } from "../src/opencode-client";
-import { RequestTimeoutError } from "../src/routing/serve-outcome";
+import type { HonkLaunchOutcome } from "../src/goose/honk-launch";
 import {
   processLaunchItems,
   retryLaunchAcks,
@@ -11,9 +10,13 @@ import {
   type LaunchAckItem,
 } from "../src/swarm/remote-launch-receiver";
 
+const LAUNCHED_GSE_ID = "gse_remote12345";
+const LAUNCHED_NATIVE_ID = "20261201_42";
+
 describe("remote-launch-receiver", () => {
   let storage: StorageDb;
-  let client: OpencodeClient;
+  let launchGooseMock: ReturnType<typeof vi.fn>;
+  let markRemoteReachableMock: { grant: ReturnType<typeof vi.fn> };
   let ackMock: ReturnType<typeof vi.fn>;
   let statDirMock: ReturnType<typeof vi.fn>;
   let now = 1_000_000;
@@ -21,12 +24,15 @@ describe("remote-launch-receiver", () => {
   beforeEach(() => {
     storage = openStorageDb(":memory:");
     now = 1_000_000;
-    client = {
-      healthCheck: vi.fn().mockResolvedValue(true),
-      createSession: vi.fn().mockResolvedValue({ id: "ses_remote12345" }),
-      sendPrompt: vi.fn().mockResolvedValue(undefined),
-      deleteSession: vi.fn().mockResolvedValue(undefined),
-    } as unknown as OpencodeClient;
+    launchGooseMock = vi.fn().mockResolvedValue({
+      outcome: "launched",
+      sessionId: LAUNCHED_GSE_ID,
+      nativeId: LAUNCHED_NATIVE_ID,
+      tag: null,
+    } satisfies HonkLaunchOutcome);
+    markRemoteReachableMock = {
+      grant: vi.fn().mockResolvedValue({ marked: true, registered: true }),
+    };
     ackMock = vi.fn().mockResolvedValue(true);
     statDirMock = vi.fn().mockReturnValue(true);
   });
@@ -37,7 +43,8 @@ describe("remote-launch-receiver", () => {
       selfMachineId: "cloudbox",
       launchFrom: ["devbox", "macbook"],
       relaySendEnabled: true,
-      opencodeClient: client,
+      launchGoose: launchGooseMock,
+      markRemoteReachable: markRemoteReachableMock,
       ack: ackMock,
       statDirectory: statDirMock,
       nowFn: () => now,
@@ -46,7 +53,7 @@ describe("remote-launch-receiver", () => {
   }
 
   describe("happy path", () => {
-    it("processes launch item, frames prompt, settles launched and acks", async () => {
+    it("processes launch item, frames prompt, grants remote reachability, settles launched and acks", async () => {
       const deps = makeDeps();
       const item = {
         item: "launch",
@@ -55,19 +62,18 @@ describe("remote-launch-receiver", () => {
         from: "ses_sender12345",
         directory: "/home/dev/projects/pigeon",
         prompt: "echo hello",
-        tag: null,
+        tag: "goose",
         expires_at: now + 60_000,
       };
 
       await processLaunchItems(deps, [item]);
 
-      expect(client.createSession).toHaveBeenCalledWith("/home/dev/projects/pigeon", { timeoutMs: 20000 });
-      expect(client.sendPrompt).toHaveBeenCalledWith(
-        "ses_remote12345",
-        "/home/dev/projects/pigeon",
-        "[Remote launch requested by ses_sender12345 on devbox; report back with swarm_send to ses_sender12345.]\n\necho hello",
-        { timeoutMs: 20000 },
-      );
+      expect(launchGooseMock).toHaveBeenCalledWith({
+        directory: "/home/dev/projects/pigeon",
+        prompt: "[Remote launch requested by ses_sender12345 on devbox; report back with swarm_send to ses_sender12345.]\n\necho hello",
+        tag: "goose",
+      });
+      expect(markRemoteReachableMock.grant).toHaveBeenCalledWith(LAUNCHED_GSE_ID);
 
       expect(ackMock).toHaveBeenCalledWith([
         {
@@ -75,7 +81,7 @@ describe("remote-launch-receiver", () => {
           from_machine: "devbox",
           launch_id: "lnch_001",
           outcome: "launched",
-          session_id: "ses_remote12345",
+          session_id: LAUNCHED_GSE_ID,
         },
       ]);
 
@@ -83,16 +89,21 @@ describe("remote-launch-receiver", () => {
       expect(record).not.toBeNull();
       expect(record?.state).toBe("settled");
       expect(record?.outcome).toBe("launched");
-      expect(record?.sessionId).toBe("ses_remote12345");
+      expect(record?.sessionId).toBe(LAUNCHED_GSE_ID);
       expect(record?.reason).toBeNull();
       expect(record?.ackDone).toBe(true);
     });
 
-    it("resamples now after startSession returns for settle and backoff", async () => {
+    it("resamples now after launchGoose returns for settle and backoff", async () => {
       ackMock.mockResolvedValueOnce(false); // ack fails so next_ack_at is set
-      (client.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
-        now += 15_000; // time advances 15s during startSession
-        return { id: "ses_remote12345" };
+      launchGooseMock.mockImplementation(async () => {
+        now += 15_000; // time advances 15s during launch
+        return {
+          outcome: "launched",
+          sessionId: LAUNCHED_GSE_ID,
+          nativeId: LAUNCHED_NATIVE_ID,
+          tag: null,
+        };
       });
 
       const deps = makeDeps();
@@ -128,7 +139,7 @@ describe("remote-launch-receiver", () => {
       await processLaunchItems(deps, invalidItems);
 
       expect(ackMock).not.toHaveBeenCalled();
-      expect(client.createSession).not.toHaveBeenCalled();
+      expect(launchGooseMock).not.toHaveBeenCalled();
     });
 
     it("skips and does not ack when launch_id is missing or invalid", async () => {
@@ -142,7 +153,7 @@ describe("remote-launch-receiver", () => {
       await processLaunchItems(deps, invalidItems);
 
       expect(ackMock).not.toHaveBeenCalled();
-      expect(client.createSession).not.toHaveBeenCalled();
+      expect(launchGooseMock).not.toHaveBeenCalled();
     });
   });
 
@@ -357,9 +368,9 @@ describe("remote-launch-receiver", () => {
     });
   });
 
-  describe("step 6: opencodeClient availability", () => {
-    it("refuses serve_unavailable when opencodeClient is undefined", async () => {
-      const deps = makeDeps({ opencodeClient: undefined });
+  describe("step 6: launchGoose availability", () => {
+    it("refuses serve_unavailable when launchGoose is undefined", async () => {
+      const deps = makeDeps({ launchGoose: undefined });
       const item = {
         item: "launch",
         from_machine: "devbox",
@@ -445,9 +456,9 @@ describe("remote-launch-receiver", () => {
     });
   });
 
-  describe("step 8: startSession outcome mapping", () => {
-    it("refuses with startSession reason when health check fails (serve_unavailable)", async () => {
-      (client.healthCheck as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+  describe("step 8: launchGoose outcome mapping", () => {
+    it("refuses with launchGoose reason when honkd is unavailable (serve_unavailable)", async () => {
+      launchGooseMock.mockResolvedValueOnce({ outcome: "refused", reason: "serve_unavailable" });
       const deps = makeDeps();
       const item = {
         item: "launch",
@@ -487,12 +498,12 @@ describe("remote-launch-receiver", () => {
 
       // First handout
       await processLaunchItems(deps, [item]);
-      expect(client.createSession).toHaveBeenCalledTimes(1);
+      expect(launchGooseMock).toHaveBeenCalledTimes(1);
       expect(ackMock).toHaveBeenCalledTimes(1);
 
       // Re-handout
       await processLaunchItems(deps, [item]);
-      expect(client.createSession).toHaveBeenCalledTimes(1); // not called again
+      expect(launchGooseMock).toHaveBeenCalledTimes(1); // not called again
       expect(ackMock).toHaveBeenCalledTimes(2);
       expect(ackMock).toHaveBeenLastCalledWith([
         {
@@ -500,7 +511,7 @@ describe("remote-launch-receiver", () => {
           from_machine: "devbox",
           launch_id: "lnch_rehandout",
           outcome: "launched",
-          session_id: "ses_remote12345",
+          session_id: LAUNCHED_GSE_ID,
         },
       ]);
     });
@@ -527,7 +538,7 @@ describe("remote-launch-receiver", () => {
 
       await processLaunchItems(deps, [item]);
 
-      expect(client.createSession).not.toHaveBeenCalled();
+      expect(launchGooseMock).not.toHaveBeenCalled();
       expect(ackMock).toHaveBeenCalledWith([
         {
           kind: "launch",
@@ -560,7 +571,7 @@ describe("remote-launch-receiver", () => {
 
       await processLaunchItems(deps, [item]);
 
-      expect(client.createSession).not.toHaveBeenCalled();
+      expect(launchGooseMock).not.toHaveBeenCalled();
       expect(ackMock).toHaveBeenCalledWith([
         {
           kind: "launch",
@@ -665,10 +676,12 @@ describe("remote-launch-receiver", () => {
   });
 
   describe("prompt timeout outcome", () => {
-    it("acks unconfirmed with session id when prompt times out", async () => {
-      (client.sendPrompt as ReturnType<typeof vi.fn>).mockRejectedValue(
-        new RequestTimeoutError(20000, "http://127.0.0.1:4096/prompt_async"),
-      );
+    it("acks unconfirmed with session id and grants reachability when prompt is unconfirmed", async () => {
+      launchGooseMock.mockResolvedValueOnce({
+        outcome: "unconfirmed",
+        sessionId: LAUNCHED_GSE_ID,
+        nativeId: LAUNCHED_NATIVE_ID,
+      });
 
       const deps = makeDeps();
       const item = {
@@ -684,24 +697,25 @@ describe("remote-launch-receiver", () => {
 
       await processLaunchItems(deps, [item]);
 
+      expect(markRemoteReachableMock.grant).toHaveBeenCalledWith(LAUNCHED_GSE_ID);
       expect(ackMock).toHaveBeenCalledWith([
         {
           kind: "launch",
           from_machine: "devbox",
           launch_id: "lnch_timeout",
           outcome: "unconfirmed",
-          session_id: "ses_remote12345",
+          session_id: LAUNCHED_GSE_ID,
         },
       ]);
 
       const record = storage.remoteLaunch.inbound.get("devbox", "lnch_timeout");
       expect(record?.state).toBe("settled");
       expect(record?.outcome).toBe("unconfirmed");
-      expect(record?.sessionId).toBe("ses_remote12345");
+      expect(record?.sessionId).toBe(LAUNCHED_GSE_ID);
 
       // Alert should include '(prompt may not have arrived)'
       const alert = storage.alerts.nextDrainable(now);
-      expect(alert?.text).toContain("ses_remote12345");
+      expect(alert?.text).toContain(LAUNCHED_GSE_ID);
       expect(alert?.text).toContain("(prompt may not have arrived)");
     });
   });
@@ -748,7 +762,7 @@ describe("remote-launch-receiver", () => {
           from_machine: "devbox",
           launch_id: "lnch_ackfail",
           outcome: "launched",
-          session_id: "ses_remote12345",
+          session_id: LAUNCHED_GSE_ID,
         },
       ]);
 
@@ -858,16 +872,14 @@ describe("remote-launch-receiver", () => {
       const alert = storage.alerts.nextDrainable(now);
       expect(alert?.refMsgId).toBe("rl:devbox:lnch_dedup");
       expect(alert?.text).toBe(
-        "🚀 Remote launch from devbox (ses_sender12345): session ses_remote12345 in /home/dev/projects/pigeon\necho hello",
+        `🚀 Remote launch from devbox (ses_sender12345): session ${LAUNCHED_GSE_ID} in /home/dev/projects/pigeon\necho hello`,
       );
     });
 
-    it("applies tag via fake runner and calls onTagged", async () => {
-      const runOcTagsMock = vi.fn().mockResolvedValue({ code: 0, stdout: "Tagged", stderr: "" });
+    it("refreshes tag cache via onTagged when tag is provided", async () => {
       const onTaggedMock = vi.fn();
 
       const deps = makeDeps({
-        runOcTags: () => runOcTagsMock,
         onTagged: onTaggedMock,
       });
 
@@ -886,37 +898,11 @@ describe("remote-launch-receiver", () => {
 
       // Allow background microtasks to finish
       await vi.waitFor(() => {
-        expect(runOcTagsMock).toHaveBeenCalledWith(["set", "--", "my-tag", "ses_remote12345"]);
-        expect(onTaggedMock).toHaveBeenCalledWith("ses_remote12345");
+        expect(onTaggedMock).toHaveBeenCalledWith(LAUNCHED_GSE_ID);
       });
     });
 
-    it("nothing awaits the tag (a never-resolving runner does not block processLaunchItems)", async () => {
-      const neverResolvingRunner = vi.fn().mockImplementation(() => new Promise(() => {}));
-
-      const deps = makeDeps({
-        runOcTags: () => neverResolvingRunner,
-      });
-
-      const item = {
-        item: "launch",
-        from_machine: "devbox",
-        launch_id: "lnch_never_resolve",
-        from: "ses_sender12345",
-        directory: "/home/dev/projects/pigeon",
-        prompt: "echo hello",
-        tag: "my-tag",
-        expires_at: now + 60_000,
-      };
-
-      // processLaunchItems should resolve immediately without hanging on the runner
-      await processLaunchItems(deps, [item]);
-
-      expect(ackMock).toHaveBeenCalled();
-      expect(neverResolvingRunner).toHaveBeenCalled();
-    });
-
-    it("calls autoAttach with spawn test seam", async () => {
+    it("calls autoAttach with goose:<nativeId> via spawn test seam", async () => {
       const spawnMock = vi.fn(() => ({
         unref: vi.fn(),
         on: vi.fn(),
@@ -939,7 +925,7 @@ describe("remote-launch-receiver", () => {
 
       expect(spawnMock).toHaveBeenCalledWith(
         expect.any(String),
-        ["ses_remote12345"],
+        [`goose:${LAUNCHED_NATIVE_ID}`],
         expect.objectContaining({ detached: true }),
       );
     });
@@ -961,13 +947,11 @@ describe("remote-launch-receiver", () => {
 
       await processLaunchItems(deps, [item]);
 
-      expect(client.createSession).toHaveBeenCalledWith("/home/dev/projects/pigeon", { timeoutMs: 20000 });
-      expect(client.sendPrompt).toHaveBeenCalledWith(
-        "ses_remote12345",
-        "/home/dev/projects/pigeon",
-        "[Remote launch requested by gse_requester12345 on devbox; report back with swarm_send to gse_requester12345.]\n\necho hello from goose",
-        { timeoutMs: 20000 },
-      );
+      expect(launchGooseMock).toHaveBeenCalledWith({
+        directory: "/home/dev/projects/pigeon",
+        prompt: "[Remote launch requested by gse_requester12345 on devbox; report back with swarm_send to gse_requester12345.]\n\necho hello from goose",
+        tag: null,
+      });
 
       expect(ackMock).toHaveBeenCalledWith([
         {
@@ -975,7 +959,7 @@ describe("remote-launch-receiver", () => {
           from_machine: "devbox",
           launch_id: "lnch_gse_001",
           outcome: "launched",
-          session_id: "ses_remote12345",
+          session_id: LAUNCHED_GSE_ID,
         },
       ]);
 
@@ -983,7 +967,7 @@ describe("remote-launch-receiver", () => {
       expect(record).not.toBeNull();
       expect(record?.state).toBe("settled");
       expect(record?.outcome).toBe("launched");
-      expect(record?.sessionId).toBe("ses_remote12345");
+      expect(record?.sessionId).toBe(LAUNCHED_GSE_ID);
       expect(record?.fromSession).toBe("gse_requester12345");
       expect(record?.ackDone).toBe(true);
     });
@@ -1032,8 +1016,7 @@ describe("remote-launch-receiver", () => {
       }
     });
 
-    it("keeps ack session_id validation ses_-only and refuses gse_ session_id", () => {
-      // Valid launched ack with ses_ session_id
+    it("accepts both ses_ and gse_ session_id on launched and unconfirmed acks, rejects other prefixes", () => {
       expect(
         isValidLaunchAckItem({
           kind: "launch",
@@ -1044,29 +1027,26 @@ describe("remote-launch-receiver", () => {
         }),
       ).toBe(true);
 
-      // Launched ack with gse_ session_id must be refused (launched session is opencode, ses_-only)
       expect(
         isValidLaunchAckItem({
           kind: "launch",
           from_machine: "devbox",
           launch_id: "lnch_ack_2",
           outcome: "launched",
-          session_id: "gse_invalid12345",
+          session_id: "gse_valid12345",
         }),
-      ).toBe(false);
+      ).toBe(true);
 
-      // Unconfirmed ack with gse_ session_id must also be refused
       expect(
         isValidLaunchAckItem({
           kind: "launch",
           from_machine: "devbox",
           launch_id: "lnch_ack_3",
           outcome: "unconfirmed",
-          session_id: "gse_invalid12345",
+          session_id: "gse_valid12345",
         }),
-      ).toBe(false);
+      ).toBe(true);
 
-      // Unconfirmed ack with ses_ session_id is valid
       expect(
         isValidLaunchAckItem({
           kind: "launch",
@@ -1076,6 +1056,16 @@ describe("remote-launch-receiver", () => {
           session_id: "ses_valid12345",
         }),
       ).toBe(true);
+
+      expect(
+        isValidLaunchAckItem({
+          kind: "launch",
+          from_machine: "devbox",
+          launch_id: "lnch_ack_5",
+          outcome: "launched",
+          session_id: "xyz_invalid12345",
+        }),
+      ).toBe(false);
     });
 
     it("REQUESTER_ID regex accepts ses_ and gse_ but rejects other prefixes and bad lengths", () => {

@@ -228,14 +228,15 @@ describe("startup (src/index.ts) ignores leftover TELEGRAM_* variables", () => {
     expect(out).toContain("alert delivery: worker+direct-fallback");
   }, 60_000);
 
-  it("a launch receiver is capable with just the Slack webhook (no chat, no chat id)", async () => {
+  it("a launch receiver is capable with Goose + the Slack webhook (no opencode, no chat id)", async () => {
     const out = await boot(
       {
         CCR_WORKER_URL: "http://127.0.0.1:9",
         CCR_API_KEY: "pgk_unused",
         CCR_MACHINE_ID: "devbox",
         PIGEON_SLACK_ALARM_WEBHOOK_URL: HOOK,
-        OPENCODE_URL: "http://127.0.0.1:9",
+        PIGEON_GOOSE_ACP_URL: "ws://127.0.0.1:9/acp",
+        PIGEON_HONK_BIN: process.execPath,
         PIGEON_REMOTE_LAUNCH_FROM: "cloudbox",
       },
       /receiving is (not )?capable/,
