@@ -1484,8 +1484,12 @@ describe("GooseAcpClient", () => {
       const p = client.setModel("sess-1", "claude-opus-5-5");
       const sent = peer.lastOf("session/set_config_option")!;
       expect(sent.params).toEqual({ sessionId: "sess-1", configId: "model", value: "claude-opus-5-5" });
-      peer.reply(sent.id, {});
+      peer.reply(sent.id, { configOptions: [{ id: "model", currentValue: "claude-opus-5-5" }] });
       await expect(p).resolves.toBeUndefined();
+
+      const q = client.setModel("sess-1", "gemini-4-neon");
+      peer.reply(peer.lastOf("session/set_config_option")!.id, { configOptions: [{ id: "model", currentValue: "claude-opus-5-5" }] });
+      await expect(q).rejects.toThrow(/model is claude-opus-5-5, not gemini-4-neon/);
 
       const callPrivate = (client as unknown as {
         call: (m: string, p: unknown) => Promise<unknown>;

@@ -59,9 +59,9 @@ export interface GooseMintClient {
 
 /**
  * Keeps an explicitly chosen model from being moved by the fleet model switch
- * (eng-agent-platform `model-switch pin <session>`, a hold). Called with
+ * (eng-agent-platform `model-switch pin <session> <opus|neon>`). Called with
  * `goose:<native id>`. MUST NOT THROW: returns the line to show in chat, or
- * null when there is nothing worth saying (no model-switch on this machine).
+ * null when there is nothing worth saying.
  */
 export type GooseModelHolder = (target: string, model: string) => Promise<string | null>;
 
@@ -123,7 +123,7 @@ export interface GooseLaunchInput {
    * leaves the session unprompted, so no turn runs on a model nobody asked for.
    */
   model?: string;
-  /** Holds an explicit `model` against the fleet model switch. Absent: no hold. */
+  /** Pins an explicit `model` against the fleet model switch. Absent: no pin. */
   holdModel?: GooseModelHolder | null;
   /** Injected for tests. */
   reachability?: typeof classifyReachability;
@@ -191,6 +191,19 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
     return;
   }
 
+  // No goose model id contains a slash (honk-models.nix, codex-lb-models.nix);
+  // provider/model is opencode's spelling. With goose the machine default on
+  // devbox and the Mac, this is the likely mistake, and goose would accept it
+  // and fail the first turn. Refused before anything is minted.
+  if (input.model !== undefined && input.model.includes("/")) {
+    await sendChatReply(
+      chatId,
+      `Did not launch${machineLabel}: ${input.model} is an opencode model (provider/model). ` +
+        "goose takes a bare id such as gemini-4-neon or claude-opus-5-5; for opencode add --backend opencode.",
+    );
+    return;
+  }
+
   const timeoutMs = input.mintTimeoutMs ?? MINT_TIMEOUT_MS;
   const client = input.createMintClient(acpUrl, token);
   let backendSessionId: string;
@@ -251,6 +264,20 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   }
   try { client.close(); } catch { /* as above */ }
 
+  // An explicit model is a choice, so where the fleet model switch could move
+  // it, it is pinned. Before ANYTHING else -- registration, the first prompt
+  // -- because a never-called session is exactly what the 1-minute controller
+  // moves at once (no last call means cold). If the launch fails after this,
+  // the pin sits on an unused session and does nothing.
+  let holdLine: string | null = null;
+  if (input.model !== undefined && input.holdModel) {
+    try {
+      holdLine = await input.holdModel(`goose:${backendSessionId}`, input.model);
+    } catch (err) {
+      holdLine = `\u26A0\uFE0F model pin failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
   // --- After the mint. A throw here would duplicate the session, so this
   // section reports every failure and the function returns normally.
   let sessionId: string | undefined;
@@ -309,18 +336,6 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   // opencode path, so bookkeeping never delays the turn; session-tags joins
   // costs at read time, so a tag written a second late still covers every
   // dollar. Never throws (see tagLaunchedSession).
-  // An explicit model is a choice, so it is held against the fleet model
-  // switch, which would otherwise move this worker session to the fleet
-  // default at its next cold-cache boundary. After the prompt, like tagging.
-  let holdLine: string | null = null;
-  if (sessionId !== undefined && input.model !== undefined && input.holdModel) {
-    try {
-      holdLine = await input.holdModel(`goose:${backendSessionId}`, input.model);
-    } catch (err) {
-      holdLine = `\u26A0\uFE0F model hold failed: ${err instanceof Error ? err.message : String(err)}`;
-    }
-  }
-
   let tagLine: string | null = null;
   if (sessionId !== undefined && (input.tag !== undefined || input.inheritFromSessionId !== undefined)) {
     const pigeonId = sessionId;

@@ -473,22 +473,23 @@ describe("ingestGooseLaunchCommand --model", () => {
     };
   }
 
-  it("sets the model on the minted session BEFORE the first prompt, then holds it", async () => {
+  it("sets the model, then pins it, BEFORE registering or prompting the session", async () => {
     const order: string[] = [];
     const c = withModelClient(async () => { order.push("set"); });
     const held: Array<[string, string]> = [];
     const h = harness({
       model: "claude-opus-5-5",
       createMintClient: c.createMintClient,
-      holdModel: async (target, model) => { held.push([target, model]); return "held: the fleet model switch will not move it"; },
+      holdModel: async (target, model) => { order.push("pin"); held.push([target, model]); return "pinned: the fleet model switch will not move it"; },
+      onSessionStart: async () => { order.push("register"); },
       runnerFor: () => ({ deliver: async () => { order.push("prompt"); return { ok: true as const }; } }),
     });
     await ingestGooseLaunchCommand(h.input);
     expect(c.calls).toEqual(["20261130_1=claude-opus-5-5", "close"]);
-    expect(order).toEqual(["set", "prompt"]);
+    expect(order).toEqual(["set", "pin", "register", "prompt"]);
     expect(held).toEqual([["goose:20261130_1", "claude-opus-5-5"]]);
     expect(h.replies[0]).toContain("model claude-opus-5-5");
-    expect(h.replies[0]).toContain("held");
+    expect(h.replies[0]).toContain("pinned");
     h.storage.db.close();
   });
 
@@ -515,6 +516,17 @@ describe("ingestGooseLaunchCommand --model", () => {
     h.storage.db.close();
   });
 
+  it("refuses an opencode-style provider/model before minting anything", async () => {
+    const c = withModelClient(async () => {});
+    const h = harness({ model: "google-vertex-anthropic/claude-opus-5-5@default", createMintClient: c.createMintClient });
+    await ingestGooseLaunchCommand(h.input);
+    expect(h.mintedCount()).toBe(0);
+    expect(c.calls).toEqual([]);
+    expect(h.prompted).toEqual([]);
+    expect(h.replies[0]).toContain("--backend opencode");
+    h.storage.db.close();
+  });
+
   it("never sets a model or holds anything on an ordinary launch", async () => {
     const c = withModelClient(async () => {});
     const hold = vi.fn(async () => "held");
@@ -536,7 +548,7 @@ describe("ingestGooseLaunchCommand --model", () => {
     await ingestGooseLaunchCommand(h.input);
     expect(h.prompted).toHaveLength(1);
     expect(h.replies[0]).toContain("goose session started");
-    expect(h.replies[0]).toContain("model hold failed: boom");
+    expect(h.replies[0]).toContain("model pin failed: boom");
     h.storage.db.close();
   });
 });

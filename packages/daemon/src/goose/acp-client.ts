@@ -1266,6 +1266,17 @@ export class GooseAcpClient {
     if (res.error) {
       throw new GooseProtocolError(res.error.code, res.error.message, res.error.data);
     }
+    // goose answers with the session's resulting configOptions. Where it does,
+    // check the model actually took (the same check stall-watch's model switch
+    // makes) rather than trusting an OK that applied nothing. A response with
+    // no model option says nothing either way and is accepted.
+    const options = res.result?.configOptions;
+    const current = Array.isArray(options)
+      ? options.find((o: { id?: unknown }) => o?.id === "model")?.currentValue
+      : undefined;
+    if (typeof current === "string" && current !== model) {
+      throw new GooseProtocolError(-1, `session/set_config_option answered OK but the session's model is ${current}, not ${model}`);
+    }
   }
 
   async renameSession(sessionId: string, title: string): Promise<void> {
@@ -1793,10 +1804,13 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  *
  * Human decision (2026-11-30, Jonathan: "make the model configurable in the
  * launch"): `session/set_config_option`, for `/launch --model` only, and only
- * with `configId: "model"` -- `call` refuses any other configId, so the method
- * cannot be used to change a session's provider, mode or anything else. It
- * switches the model of a session pigeon just minted, before its first prompt,
- * as `honk launch --model` and honk chat's `/model` do. It executes nothing.
+ * with `configId: "model"` -- `call` refuses any other configId, so pigeon
+ * cannot change a session's mode, effort or any other option through it.
+ * Through honkd a model id that belongs to another provider (codex_lb) does
+ * switch the session's provider too (honk-9qf.15.24), which is the owner's
+ * choice to make. It switches the model of a session pigeon just minted,
+ * before its first prompt, as `honk launch --model` and honk chat's `/model`
+ * do. It executes nothing.
  */
 export const ALLOWED_ACP_METHODS = [
   "initialize",

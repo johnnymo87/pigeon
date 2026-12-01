@@ -389,12 +389,17 @@ depends on the backend an unnamed launch resolves to on the daemon's machine. go
 (`gemini-4-neon`) and the daemon sets it with `session/set_config_option` (configId `model` only,
 a recorded human decision on `ALLOWED_ACP_METHODS`) on the minting client before the first prompt;
 if goose refuses, nothing is prompted. goose accepts any id, so a typo surfaces as the first turn's
-404 from the provider, as with `honk launch --model`. Where `model-switch` resolves
-(`PIGEON_MODEL_SWITCH_BIN` or the profile directories; cloudbox and the Mac), the session gets a
-hold pin so the fleet model switch does not move it back to the fleet default. opencode takes
-`provider/model`, checked against the serve's `/provider` list before anything is created and sent
-with the first prompt (opencode keeps a session on its last prompt's model). Deploy daemons before
-the worker: an old daemon ignores the field and launches on the default model.
+404 from the provider, as with `honk launch --model`; a `provider/model` id is refused before the
+mint (no goose id has a slash). Where `model-switch` resolves (`PIGEON_MODEL_SWITCH_BIN` or the
+profile directories; cloudbox and the Mac), an Opus or Neon launch is pinned to that model
+(`model-switch pin <id> opus|neon`, never a hold, which would also exempt it from the Neon cap and
+the error reverts) right after the model is set and before the first prompt, since a never-called
+session is what the controller moves first. Other models need no pin: the switch skips them as
+`off_pair`. opencode takes `provider/model`, checked against the serve's `/provider` list before
+anything is created and sent with the first prompt (opencode keeps a session on its last prompt's
+model). Deploy order: daemons, then the worker (an old daemon ignores the field and launches on the
+default model), then paste the re-rendered manifest into each machine's Slack app so the `/launch`
+hint shows `--model` (runbook "Changing the manifest later").
 
 **Quoting goose session turns (`/quote`, beads `pigeon-14uk`, `pigeon-exmt`, `pigeon-woy2`).** `/quote [<session-id>] [full] [prev|more|<N>] [--|—] [<notes>]` extracts and trims recent assistant turns from a goose session so you can answer specific points from Slack via a modal dialog. Goose sessions only (`session.backendKind === "goose-acp"`); bare opencode sessions are not supported. Requires honkd with `_honk/quote` (`honk-9qf.31.7`, notes support `honk-9qf.31.8`, `after` / `lastReplyId` support `honk-9qf.31.11`, `honk docs/chat.md`). Calling `_honk/quote` over ACP is a recorded human allowlist decision (2026-11-24, Jonathan) on `ALLOWED_ACP_METHODS` in `packages/daemon/src/goose/acp-client.ts`: it reads the session's transcript and runs one tool-less model call for the trim, executing nothing. Grammar: `/quote` quotes turns since your last message (`pick: "since"`), `/quote prev` since your previous message, `/quote <N>` the last N turns (`1 <= N <= 1000`), `/quote more` (`more full` / `full more` / `more all`) quotes replies after the session's previous quote's `lastReplyId` (`pick: {kind: "after", id, inclusive?}`, with `inclusive: true` if the previous quote ended on an in-progress reply), and `full` (or `all`, when not followed by arbitrary prose) displays everything without trimming. Optional free-text `<notes>` (inline or multi-line; optional `--` or iOS em-dash `—` separator to escape notes starting with a flag/number; capped at 16,000 chars) act as a floor on selection in honkd, pre-fill matching passages' Answer modal inputs (`initial_value`, clamped to Slack's 3,000-char limit), and carry unmatched notes (plus any prefills from capped/omitted passages) into a `general` ("Other notes") modal box so no note is silently dropped (appended as `# Other notes` on submit, or sent bare if no passages are answered). If an older honkd ignores `notes` (returns neither prefills nor `unmatchedNotes`), the daemon warns and carries raw `notes` into `unmatchedNotes`. The daemon passes the bare program tag from a bound coordinator's `stallwatch:<tag>` binding whenever the quoted session is a bound coordinator so trim spend is attributed to the program rather than `stall-watcher-runs`.
 

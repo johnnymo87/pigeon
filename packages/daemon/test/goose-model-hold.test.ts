@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createModelHolder, resolveModelSwitchBin } from "../src/goose/model-hold";
+import { createModelHolder, fleetPairChoice, resolveModelSwitchBin } from "../src/goose/model-hold";
 
 describe("resolveModelSwitchBin", () => {
   it("finds model-switch in the nix profile even when the service PATH lacks it", () => {
@@ -21,17 +21,37 @@ describe("resolveModelSwitchBin", () => {
 });
 
 describe("createModelHolder", () => {
-  it("applies a hold pin (no model argument) to the goose session", async () => {
+  it("pins an Opus/Neon launch to that model, not a hold", async () => {
     const seen: string[][] = [];
     const hold = createModelHolder(async (args) => { seen.push(args); return { code: 0, stdout: "", stderr: "" }; });
-    expect(await hold("goose:20261130_1", "claude-opus-5-5")).toContain("held");
-    expect(seen).toEqual([["pin", "goose:20261130_1", "--note", "pigeon /launch --model claude-opus-5-5", "--by", "pigeon"]]);
+    expect(await hold("goose:20261130_1", "claude-opus-5-5")).toContain("pinned");
+    expect(await hold("goose:20261130_2", "gemini-4-neon")).toContain("pinned");
+    expect(seen).toEqual([
+      ["pin", "goose:20261130_1", "opus", "--note", "pigeon /launch --model claude-opus-5-5", "--by", "pigeon"],
+      ["pin", "goose:20261130_2", "neon", "--note", "pigeon /launch --model gemini-4-neon", "--by", "pigeon"],
+    ]);
+  });
+
+  it("does not pin a model outside the fleet pair, which the switch never moves", async () => {
+    const seen: string[][] = [];
+    const hold = createModelHolder(async (args) => { seen.push(args); return { code: 0, stdout: "", stderr: "" }; });
+    expect(await hold("goose:x", "claude-fable-5-2")).toBeNull();
+    expect(seen).toEqual([]);
   });
 
   it("reports a failed pin instead of throwing", async () => {
     const hold = createModelHolder(async () => ({ code: 2, stdout: "", stderr: "Traceback\nError: state corrupt" }));
-    expect(await hold("goose:x", "m")).toContain("not held (model-switch pin: Error: state corrupt)");
+    expect(await hold("goose:x", "gemini-4-neon")).toContain("not pinned (model-switch pin: Error: state corrupt)");
     const holdThrows = createModelHolder(async () => { throw new Error("ENOENT"); });
-    expect(await holdThrows("goose:x", "m")).toContain("not held (model-switch pin: ENOENT)");
+    expect(await holdThrows("goose:x", "claude-opus-5-5")).toContain("not pinned (model-switch pin: ENOENT)");
+  });
+});
+
+describe("fleetPairChoice", () => {
+  it("mirrors modelswitch.normalize", () => {
+    expect(fleetPairChoice("claude-opus-5-5")).toBe("opus");
+    expect(fleetPairChoice("google-vertex-anthropic/claude-opus-5-5@default")).toBe("opus");
+    expect(fleetPairChoice("Gemini-4-Neon")).toBe("neon");
+    expect(fleetPairChoice("claude-opus-5")).toBeNull();
   });
 });

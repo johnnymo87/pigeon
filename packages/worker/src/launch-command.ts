@@ -72,7 +72,8 @@ export const LAUNCH_USAGE_TEXT = [
   "default. goose takes a bare id: gemini-4-neon, claude-opus-5-5,",
   "claude-fable-5-2, gemini-3.8-flash. opencode takes provider/model:",
   "google-vertex-anthropic/claude-opus-5-5@default. A goose session launched",
-  "with --model is held on it, so the fleet model switch does not move it.",
+  "with --model claude-opus-5-5 or gemini-4-neon is pinned to it, so the",
+  "fleet model switch does not move it. A typo shows up as the first turn's error.",
   "Flags come after <dir> and before the prompt, in any order.",
   "The prompt itself may not start with a dash.",
 ].join("\n");
