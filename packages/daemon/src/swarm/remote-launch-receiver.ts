@@ -1,8 +1,8 @@
 /**
- * Receiving side of remote launches (pigeon-k0qn.17).
+ * Receiving side of remote launches (pigeon-k0qn.17, ported to Goose in workstation-i0hi.9).
  *
- * An agent on machine A asks the worker to start a fresh opencode session on machine B.
- * B's daemon gets `launch` items in its poll response and runs them.
+ * An agent on machine A asks the worker to start a fresh Goose session on machine B.
+ * B's daemon gets `launch` items in its poll response and runs them via `honk launch`.
  *
  * Wire contract:
  * launch item: `{ item: "launch"; from_machine: string; launch_id: string; from: string; directory: string; prompt: string; tag: string | null; expires_at: number }`
@@ -13,20 +13,17 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { StorageDb } from "../storage/database";
-import type { OpencodeClient } from "../opencode-client";
-import type { OcTagsRunner } from "../worker/oc-tags";
+import type { HonkLaunchOutcome } from "../goose/honk-launch";
 import {
   expandShorthand,
   resolveHome,
-  startSession,
   autoAttach,
-  applyTag,
 } from "../worker/launch-ingest";
 import { isValidTag, truncate } from "../worker/tag-ingest";
 
 export const MACHINE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const LAUNCH_ID_RE = /^[^:\s]{1,128}$/;
-export const SESSION_ID_RE = /^ses_[A-Za-z0-9_-]{8,128}$/;
+export const SESSION_ID_RE = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 export const REQUESTER_ID = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 export const REASON_RE = /^[a-z0-9_]{1,64}$/;
 
@@ -44,12 +41,18 @@ export interface LaunchReceiverDeps {
   selfMachineId: string;
   launchFrom: readonly string[];          // config.remoteLaunchFrom
   relaySendEnabled: boolean;              // config.swarmRelaySend (design §9.3)
-  opencodeClient?: OpencodeClient;
-  resolveOwnerClient?: (id: string, opts?: { avoidEndpoints?: string[] }) => OpencodeClient | undefined;
-  /** Healthy pool serves to create on, with failover (launch-ingest LaunchStartInput.createClients). */
-  createClients?: () => OpencodeClient[];
+  /** Starts a Goose session via `honk launch` and returns its pigeon `gse_` id. */
+  launchGoose?: (input: {
+    directory: string;
+    prompt: string;
+    tag: string | null;
+  }) => Promise<HonkLaunchOutcome>;
+  /**
+   * Grants `swarm` + `swarm-remote` pull_sources and ensures worker registration
+   * for the newly launched `gse_` session so the requester can `swarm_send` to it.
+   */
+  markRemoteReachable?: { grant(sessionId: string): Promise<unknown> };
   ack: (items: LaunchAckItem[]) => Promise<boolean>;
-  runOcTags?: () => OcTagsRunner | null;  // resolved per launch
   onTagged?: (sessionId: string) => void;
   spawn?: (
     cmd: string,
@@ -154,16 +157,19 @@ function runStep10(
   launchId: string,
   from: string,
   sid: string,
+  nativeId: string | null,
   dir: string,
   prompt: string,
   tag: string | null | undefined,
   unconfirmed: boolean,
 ): void {
   void (async () => {
-    try {
-      autoAttach(sid, deps.spawn);
-    } catch (err) {
-      deps.log?.("autoAttach threw in background", { err: String(err) });
+    if (nativeId) {
+      try {
+        autoAttach(`goose:${nativeId}`, deps.spawn);
+      } catch (err) {
+        deps.log?.("autoAttach threw in background", { err: String(err) });
+      }
     }
 
     try {
@@ -181,11 +187,12 @@ function runStep10(
     }
 
     if (tag) {
+      // `honk launch` already wrote the tag to session-tags as `goose:<nativeId>`;
+      // refresh pigeon's footer cache for this `gse_` session.
       try {
-        const runner = deps.runOcTags ? deps.runOcTags() : null;
-        await applyTag(tag, sid, runner, "", deps.onTagged);
+        deps.onTagged?.(sid);
       } catch (err) {
-        deps.log?.("applyTag threw in background", { err: String(err) });
+        deps.log?.("onTagged threw in background", { err: String(err) });
       }
     }
   })().catch((err) => {
@@ -305,9 +312,9 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
     return;
   }
 
-  // 6. no opencodeClient -> refused serve_unavailable.
-  if (!deps.opencodeClient) {
-    log("opencodeClient not provided, refusing serve_unavailable", { fromMachine, launchId });
+  // 6. no goose launcher -> refused serve_unavailable.
+  if (!deps.launchGoose) {
+    log("launchGoose not provided, refusing serve_unavailable", { fromMachine, launchId });
     await recordRefusalAndAck(deps, fromMachine, launchId, fromSession, "serve_unavailable", now);
     return;
   }
@@ -372,26 +379,40 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
     return;
   }
 
-  // 8. startSession
+  // 8. launch Goose session via `honk launch`
   const framedPrompt = `[Remote launch requested by ${from} on ${fromMachine}; report back with swarm_send to ${from}.]\n\n${prompt}`;
 
-  const outcome = await startSession({
-    directory: resolvedDir,
-    prompt: framedPrompt,
-    opencodeClient: deps.opencodeClient,
-    resolveOwnerClient: deps.resolveOwnerClient,
-    ...(deps.createClients ? { createClients: deps.createClients } : {}),
-    budgets: { healthMs: 5000, createMs: 20000, promptMs: 20000 },
-    onCreated: (sessionId: string) => {
-      deps.storage.remoteLaunch.inbound.markCreated(fromMachine, launchId, sessionId, (deps.nowFn ?? Date.now)());
-    },
-  });
+  let outcome: HonkLaunchOutcome;
+  try {
+    outcome = await deps.launchGoose({
+      directory: resolvedDir,
+      prompt: framedPrompt,
+      tag,
+    });
+  } catch (err) {
+    log("launchGoose threw unexpectedly, settling unconfirmed", {
+      fromMachine,
+      launchId,
+      err: String(err),
+    });
+    outcome = { outcome: "unconfirmed", sessionId: null, nativeId: null };
+  }
 
-  // Re-sample clock after startSession returns (review fix 1)
+  // Re-sample clock after launchGoose returns (review fix 1)
   const postStartNow = (deps.nowFn ?? Date.now)();
 
-  // 9. settle and ack
+  // 9. grant remote swarm reachability, settle and ack
   if (outcome.outcome === "launched") {
+    if (deps.markRemoteReachable) {
+      try {
+        await deps.markRemoteReachable.grant(outcome.sessionId);
+      } catch (err) {
+        log("markRemoteReachable.grant failed after launch", {
+          sessionId: outcome.sessionId,
+          err: String(err),
+        });
+      }
+    }
     deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "launched", outcome.sessionId, null, postStartNow);
     await sendAck(
       deps,
@@ -404,7 +425,7 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
       },
       postStartNow,
     );
-    runStep10(deps, fromMachine, launchId, from, outcome.sessionId, resolvedDir, prompt, tag, false);
+    runStep10(deps, fromMachine, launchId, from, outcome.sessionId, outcome.nativeId, resolvedDir, prompt, tag, false);
   } else if (outcome.outcome === "refused") {
     deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "refused", null, outcome.reason, postStartNow);
     await sendAck(
@@ -420,6 +441,16 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
     );
   } else {
     // outcome.outcome === "unconfirmed"
+    if (outcome.sessionId && deps.markRemoteReachable) {
+      try {
+        await deps.markRemoteReachable.grant(outcome.sessionId);
+      } catch (err) {
+        log("markRemoteReachable.grant failed on unconfirmed launch", {
+          sessionId: outcome.sessionId,
+          err: String(err),
+        });
+      }
+    }
     deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "unconfirmed", outcome.sessionId, null, postStartNow);
     await sendAck(
       deps,
@@ -433,7 +464,7 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
       postStartNow,
     );
     if (outcome.sessionId) {
-      runStep10(deps, fromMachine, launchId, from, outcome.sessionId, resolvedDir, prompt, tag, true);
+      runStep10(deps, fromMachine, launchId, from, outcome.sessionId, outcome.nativeId, resolvedDir, prompt, tag, true);
     }
   }
 }

@@ -8,7 +8,7 @@
  */
 export interface LaunchCapabilityInputs {
   remoteLaunchFrom: readonly string[];
-  opencodeClient: boolean;
+  gooseLauncher: boolean;
   remoteLaunchClient: boolean;
   slackAlarmWebhook: boolean;
 }
@@ -16,7 +16,7 @@ export interface LaunchCapabilityInputs {
 export function launchCapability(inputs: LaunchCapabilityInputs): { capable: boolean; missing: string[] } {
   if (inputs.remoteLaunchFrom.length === 0) return { capable: false, missing: [] };
   const missing: string[] = [];
-  if (!inputs.opencodeClient) missing.push("opencodeClient");
+  if (!inputs.gooseLauncher) missing.push("gooseLauncher");
   if (!inputs.slackAlarmWebhook) missing.push("slackAlarmWebhookUrl");
   if (!inputs.remoteLaunchClient) missing.push("remoteLaunchClient");
   return { capable: missing.length === 0, missing };
