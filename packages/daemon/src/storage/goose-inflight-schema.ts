@@ -14,7 +14,8 @@ export function initGooseInflightSchema(db: BetterSqlite3.Database): void {
       updated_at INTEGER NOT NULL,
       last_alive_at INTEGER NOT NULL,
       clean_suspend INTEGER NOT NULL DEFAULT 0,
-      state TEXT NOT NULL DEFAULT 'sent'
+      state TEXT NOT NULL DEFAULT 'sent',
+      batch_lead_id TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_goose_inflight_session
@@ -23,6 +24,12 @@ export function initGooseInflightSchema(db: BetterSqlite3.Database): void {
 
   try {
     db.exec("ALTER TABLE goose_inflight_turns ADD COLUMN state TEXT NOT NULL DEFAULT 'sent'");
+  } catch (err) {
+    if (!isDuplicateColumnError(err)) throw err;
+  }
+
+  try {
+    db.exec("ALTER TABLE goose_inflight_turns ADD COLUMN batch_lead_id TEXT");
   } catch (err) {
     if (!isDuplicateColumnError(err)) throw err;
   }

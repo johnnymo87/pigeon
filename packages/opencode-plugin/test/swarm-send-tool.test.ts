@@ -858,3 +858,50 @@ describe("SWARM_SEND_TOOL_NAME (Anthropic compatibility)", () => {
     expect(SWARM_SEND_TOOL_NAME).not.toContain(".")
   })
 })
+
+describe("queue visibility in swarmSend and formatSendResult (pigeon-76dr)", () => {
+  test("propagates queue status from /swarm/send and formats queued behind running turn", async () => {
+    const fetchFn = (async () =>
+      new Response(
+        JSON.stringify({
+          accepted: true,
+          msg_id: "msg_q1",
+          queue: {
+            status: "queued",
+            depth: 4,
+            oldest_age_ms: 1_842_000,
+            oldest_queued_at: 1_764_610_000_000,
+          },
+        }),
+        { status: 202, headers: { "Content-Type": "application/json" } },
+      )) as unknown as typeof fetch
+
+    const res = await swarmSend(
+      { daemonBaseUrl: "http://daemon.test", sessionId: "gse_coord", fetchFn },
+      { to: "gse_worker", message: "status check" },
+    )
+    expect(res.queue).toEqual({
+      status: "queued",
+      depth: 4,
+      oldest_age_ms: 1_842_000,
+      oldest_queued_at: 1_764_610_000_000,
+    })
+
+    const formatted = formatSendResult(res, 12)
+    expect(formatted).toContain("Queued behind a running turn (depth 4, oldest 30m).")
+  })
+
+  test("formats steering status when daemon reports steering into running turn", () => {
+    const formatted = formatSendResult(
+      {
+        msg_id: "msg_s1",
+        to: "gse_worker",
+        kind: "chat",
+        priority: "normal",
+        queue: { status: "steering", depth: 0, oldest_age_ms: 0 },
+      },
+      10,
+    )
+    expect(formatted).toContain("Steering into the running turn.")
+  })
+})

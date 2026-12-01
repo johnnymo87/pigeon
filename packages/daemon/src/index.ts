@@ -1424,7 +1424,9 @@ const deliveryWatchdog = (config.opencodeUrl || ingressRouter)
       resolveClients: watchdogResolveClients,
       directoryForSession,
       notifier,
-      isReceiptPending: (msgId: string) => Boolean(storage.gooseInflight.get("swarm:" + msgId)),
+      isReceiptPending: (msgId: string) =>
+        Boolean(storage.gooseInflight.get("swarm:" + msgId)) ||
+        Boolean(gooseRunners?.isSwarmPending(msgId)),
       intervalMs: config.watchdogIntervalMs,
       verifyAfterMs: config.verifyAfterMs,
       stuckAlertMs: config.stuckAlertMs,
@@ -1470,6 +1472,7 @@ const app = createApp(storage, {
   lookupSessionOwner: poller ? (id, signal) => poller.lookupSessionOwner(id, signal) : undefined,
   swarmRelaySend: config.swarmRelaySend,
   remoteLaunch: remoteLaunchRequester,
+  gooseQueueStatus: gooseRunners ? (sid) => gooseRunners.queueStatus(sid) : undefined,
   lookupGooseModel: (backendSessionId) => lookupGooseSessionModel(backendSessionId),
   sessionRename: {
     renameGoose: gooseRunners

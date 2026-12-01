@@ -156,9 +156,38 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
       }
     }
 
+    // Partition sent rows into lead rows (actually sent as client_req_id to honkd)
+    // and batched followers (folded into a lead turn's prompt).
+    const leadSentRows: GooseInflightRecord[] = [];
+    const followersByLead = new Map<string, GooseInflightRecord[]>();
+    for (const row of sentRows) {
+      if (row.batchLeadId) {
+        const list = followersByLead.get(row.batchLeadId);
+        if (list) list.push(row);
+        else followersByLead.set(row.batchLeadId, [row]);
+      } else {
+        leadSentRows.push(row);
+      }
+    }
+
+    function settleAndRetireFollowers(
+      followers: GooseInflightRecord[],
+      outcome: Parameters<SwarmSettleCallback>[1],
+    ): void {
+      for (const f of followers) {
+        if (f.commandId.startsWith("swarm:")) {
+          opts.onSwarmSettled?.(msgIdFromCommandId(f.commandId), outcome);
+        }
+        opts.storage.gooseInflight.delete(f.commandId);
+        opts.storage.inbox.markDone(f.commandId);
+      }
+    }
+
     try {
-      for (const row of sentRows) {
+      for (const row of leadSentRows) {
         const commandId = row.commandId;
+        const followers = followersByLead.get(commandId) ?? [];
+        followersByLead.delete(commandId);
         const sanitisedCmd = sanitiseIdPart(commandId);
 
         // Check 1: R9 - rows older than 24h deleted with log line, no notice
@@ -168,12 +197,14 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
             sessionId,
             createdAt: row.createdAt,
           });
+          const outcome = {
+            kind: "unconfirmed" as const,
+            reason: "turn was in flight more than 24h ago; not resumed",
+          };
           if (commandId.startsWith("swarm:")) {
-            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), {
-              kind: "unconfirmed",
-              reason: "turn was in flight more than 24h ago; not resumed",
-            });
+            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), outcome);
           }
+          settleAndRetireFollowers(followers, outcome);
           opts.storage.gooseInflight.delete(commandId);
           opts.storage.inbox.markDone(commandId);
           continue;
@@ -185,12 +216,14 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
             commandId,
             sessionId,
           });
+          const outcome = {
+            kind: "unconfirmed" as const,
+            reason: "session missing or no longer goose backend",
+          };
           if (commandId.startsWith("swarm:")) {
-            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), {
-              kind: "unconfirmed",
-              reason: "session missing or no longer goose backend",
-            });
+            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), outcome);
           }
+          settleAndRetireFollowers(followers, outcome);
           opts.storage.gooseInflight.delete(commandId);
           opts.storage.inbox.markDone(commandId);
           continue;
@@ -207,9 +240,11 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
             commandId,
             sessionId,
           });
+          const outcome = { kind: "delivered" as const };
           if (commandId.startsWith("swarm:")) {
-            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), { kind: "delivered" });
+            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), outcome);
           }
+          settleAndRetireFollowers(followers, outcome);
           opts.storage.gooseInflight.delete(commandId);
           opts.storage.inbox.markDone(commandId);
           continue;
@@ -225,12 +260,14 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
               sessionId,
               attempts,
             });
+            const outcome = {
+              kind: "unconfirmed" as const,
+              reason: "recovery attempts exceeded; giving up to prevent crash loop",
+            };
             if (commandId.startsWith("swarm:")) {
-              opts.onSwarmSettled?.(msgIdFromCommandId(commandId), {
-                kind: "unconfirmed",
-                reason: "recovery attempts exceeded; giving up to prevent crash loop",
-              });
+              opts.onSwarmSettled?.(msgIdFromCommandId(commandId), outcome);
             }
+            settleAndRetireFollowers(followers, outcome);
             void sendPostStop(
               {
                 session_id: sessionId,
@@ -256,12 +293,14 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
             commandId,
             sessionId,
           });
+          const outcome = {
+            kind: "unconfirmed" as const,
+            reason: "bare goose turn cancelled by restart",
+          };
           if (commandId.startsWith("swarm:")) {
-            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), {
-              kind: "unconfirmed",
-              reason: "bare goose turn cancelled by restart",
-            });
+            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), outcome);
           }
+          settleAndRetireFollowers(followers, outcome);
           void sendPostStop(
             {
               session_id: sessionId,
@@ -284,12 +323,14 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
             sessionId,
             lastAliveAt: row.lastAliveAt,
           });
+          const outcome = {
+            kind: "unconfirmed" as const,
+            reason: "pigeon was down too long (>6h) to safely collect the reply from honkd",
+          };
           if (commandId.startsWith("swarm:")) {
-            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), {
-              kind: "unconfirmed",
-              reason: "pigeon was down too long (>6h) to safely collect the reply from honkd",
-            });
+            opts.onSwarmSettled?.(msgIdFromCommandId(commandId), outcome);
           }
+          settleAndRetireFollowers(followers, outcome);
           void sendPostStop(
             {
               session_id: sessionId,
@@ -319,11 +360,32 @@ export async function recoverGooseTurns(opts: RecoverGooseTurnsOptions): Promise
           await runner.settled();
         }
 
-        const resumed = runner.resume(row);
+        const resumed = runner.resume(row, followers);
         if (resumed) {
           // Wait for turn to settle before processing any subsequent row for the same session (R5)
           await runner.settled().finally(() => {
             opts.storage.inbox.markDone(commandId);
+            for (const f of followers) {
+              opts.storage.inbox.markDone(f.commandId);
+            }
+          });
+        }
+      }
+
+      // Orphan batched followers whose lead row was already retired before restart.
+      for (const [leadId, followers] of followersByLead) {
+        const sanitisedLead = sanitiseIdPart(leadId);
+        const normalNotifId = `s:${sessionId}:${sanitisedLead}`;
+        const stalledNotifId = `s:${sessionId}:${sanitisedLead}:stalled`;
+        if (
+          opts.storage.outbox.getByNotificationId(normalNotifId) ||
+          opts.storage.outbox.getByNotificationId(stalledNotifId)
+        ) {
+          settleAndRetireFollowers(followers, { kind: "delivered" });
+        } else {
+          settleAndRetireFollowers(followers, {
+            kind: "unconfirmed",
+            reason: "batched turn lead row missing on recovery",
           });
         }
       }
