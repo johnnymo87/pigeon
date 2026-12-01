@@ -56,12 +56,20 @@ export interface SwarmSendArgs {
   reply_to?: string
 }
 
+export interface SwarmSendQueueStatus {
+  status: "queued" | "steering"
+  depth: number
+  oldest_age_ms: number
+  oldest_queued_at?: number
+}
+
 export interface SwarmSendResult {
   msg_id: string
   to: string
   kind: string
   priority: string
   banked?: boolean
+  queue?: SwarmSendQueueStatus
   /** Number of POST attempts that were made (1 = succeeded on the first try). */
   attempts?: number
 }
@@ -187,8 +195,21 @@ export async function swarmSend(
     }
 
     if (res.ok) {
-      const data = (await res.json()) as { accepted: boolean; msg_id: string; banked?: boolean }
-      return { msg_id: data.msg_id, to: args.to, kind, priority, banked: data.banked, attempts: attempt }
+      const data = (await res.json()) as {
+        accepted: boolean
+        msg_id: string
+        banked?: boolean
+        queue?: SwarmSendQueueStatus
+      }
+      return {
+        msg_id: data.msg_id,
+        to: args.to,
+        kind,
+        priority,
+        banked: data.banked,
+        ...(data.queue ? { queue: data.queue } : {}),
+        attempts: attempt,
+      }
     }
 
     // `let`, not `const`: the 401 re-auth branch below REPLACES `res`, and every
@@ -214,8 +235,21 @@ export async function swarmSend(
           body: bodyJson,
         })
         if (res.ok) {
-          const data = (await res.json()) as { accepted: boolean; msg_id: string; banked?: boolean }
-          return { msg_id: data.msg_id, to: args.to, kind, priority, banked: data.banked, attempts: attempt }
+          const data = (await res.json()) as {
+            accepted: boolean
+            msg_id: string
+            banked?: boolean
+            queue?: SwarmSendQueueStatus
+          }
+          return {
+            msg_id: data.msg_id,
+            to: args.to,
+            kind,
+            priority,
+            banked: data.banked,
+            ...(data.queue ? { queue: data.queue } : {}),
+            attempts: attempt,
+          }
         }
         // Re-auth did not cure it. Adopt THIS response's body so the status and
         // the text below describe the same response.
@@ -272,6 +306,16 @@ export async function swarmSend(
   throw lastError ?? new Error("swarm_send failed: exhausted retries")
 }
 
+function formatQueueAge(ms: number): string {
+  const secs = Math.max(0, Math.round(ms / 1000))
+  if (secs < 60) return `${secs}s`
+  const mins = Math.floor(secs / 60)
+  if (mins < 60) return `${mins}m`
+  const hours = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return remMins > 0 ? `${hours}h${remMins}m` : `${hours}h`
+}
+
 /**
  * Render the result as a concise confirmation line for the LLM. Delivery is
  * async (the daemon's arbiter delivers with retry), so this reports acceptance,
@@ -283,7 +327,11 @@ export function formatSendResult(
 ): string {
   const deliveryStatus = result.banked
     ? `waiting in ${result.to}'s mailbox; it is read when that session calls swarm_read.`
-    : `Delivery is async.`
+    : result.queue?.status === "queued"
+      ? `Queued behind a running turn (depth ${result.queue.depth}, oldest ${formatQueueAge(result.queue.oldest_age_ms)}).`
+      : result.queue?.status === "steering"
+        ? `Steering into the running turn.`
+        : `Delivery is async.`
   const base =
     `Queued ${result.msg_id} -> ${result.to} ` +
     `(kind=${result.kind} priority=${result.priority}, ${charCount} chars). ` +

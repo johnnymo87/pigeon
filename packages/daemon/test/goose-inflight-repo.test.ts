@@ -59,6 +59,7 @@ describe("GooseInflightRepository", () => {
       lastAliveAt: 1050,
       cleanSuspend: true,
       state: "sent",
+      batchLeadId: null,
     });
   });
 
@@ -92,6 +93,7 @@ describe("GooseInflightRepository", () => {
       lastAliveAt: now,
       cleanSuspend: false,
       state: "sent",
+      batchLeadId: null,
     });
   });
 

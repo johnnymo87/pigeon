@@ -15,6 +15,7 @@ class FakeInflightStore implements GooseInflightStore {
   resumes: Array<{ commandId: string; now: number }> = [];
   bumps: Array<{ commandId: string; now: number }> = [];
   markSents: Array<{ commandId: string; now: number }> = [];
+  markBatchedSents: Array<{ commandId: string; batchLeadId: string; now: number }> = [];
   markQueueds: Array<{ commandId: string; now: number }> = [];
 
   insert(input: InsertGooseInflightInput, now: number = Date.now()): void {
@@ -31,6 +32,7 @@ class FakeInflightStore implements GooseInflightStore {
       lastAliveAt: input.lastAliveAt ?? now,
       cleanSuspend: input.cleanSuspend ?? false,
       state: input.state ?? "sent",
+      batchLeadId: input.batchLeadId ?? null,
     });
   }
 
@@ -82,6 +84,18 @@ class FakeInflightStore implements GooseInflightStore {
     const row = this.rows.get(commandId);
     if (row) {
       row.state = "sent";
+      row.batchLeadId = null;
+      row.lastAliveAt = now;
+      row.updatedAt = now;
+    }
+  }
+
+  markBatchedSent(commandId: string, batchLeadId: string, now: number = Date.now()): void {
+    this.markBatchedSents.push({ commandId, batchLeadId, now });
+    const row = this.rows.get(commandId);
+    if (row) {
+      row.state = "sent";
+      row.batchLeadId = batchLeadId;
       row.lastAliveAt = now;
       row.updatedAt = now;
     }
@@ -92,6 +106,7 @@ class FakeInflightStore implements GooseInflightStore {
     const row = this.rows.get(commandId);
     if (row) {
       row.state = "queued";
+      row.batchLeadId = null;
       row.lastAliveAt = now;
       row.updatedAt = now;
     }
@@ -3017,26 +3032,360 @@ describe("GooseSessionRunner session title", () => {
   });
 
   describe("swarm origin delivery", () => {
-    it("never steers into a live turn: goes straight to enqueue", async () => {
-      const { runner, client, stops } = makeRunner();
+    it("steers swarm messages into an owned live turn (e.g. long delegate turn) and settles each individually on turn end", async () => {
+      const { runner, client, stops, settledSwarm } = makeRunner();
       client.setRunId("20260918_1", "run_1");
       client.ownership = "own";
 
-      // Start turn 1
-      await runner.deliver("c1", "turn 1 prompt");
+      // Start a long turn (e.g. waiting on an async delegate)
+      await runner.deliver("c1", "long delegate turn");
       expect(client.liveTurns).toBe(1);
+      expect(runner.canSteer()).toBe(true);
 
-      // Deliver swarm message while turn 1 is in flight
-      const outcome = await runner.deliver("swarm:msg_1", "swarm task prompt", { origin: "swarm" });
-      expect(outcome.ok).toBe(true);
-      expect(outcome.meta?.mode).toBe("queued");
+      // Deliver 3 swarm messages while the turn is open
+      const o1 = await runner.deliver("swarm:msg_1", "<swarm_message id=\"msg_1\">one</swarm_message>", { origin: "swarm" });
+      const o2 = await runner.deliver("swarm:msg_2", "<swarm_message id=\"msg_2\">two</swarm_message>", { origin: "swarm" });
+      const o3 = await runner.deliver("swarm:msg_3", "<swarm_message id=\"msg_3\">three</swarm_message>", { origin: "swarm" });
 
-      // Verify no steer was attempted
-      expect(client.steers).toHaveLength(0);
+      expect(o1).toEqual({ ok: true, meta: { mode: "steered", runId: "run_1" } });
+      expect(o2).toEqual({ ok: true, meta: { mode: "steered", runId: "run_1" } });
+      expect(o3).toEqual({ ok: true, meta: { mode: "steered", runId: "run_1" } });
+      expect(client.steers).toHaveLength(3);
+      expect(runner.queuedItems()).toHaveLength(0);
+      expect(runner.isSwarmPending("msg_1")).toBe(true);
+      expect(runner.isSwarmPending("msg_2")).toBe(true);
+      expect(runner.isSwarmPending("msg_3")).toBe(true);
+
+      // Redelivery of an already-steered swarm message is idempotent
+      const dup = await runner.deliver("swarm:msg_2", "dup", { origin: "swarm" });
+      expect(dup).toEqual({ ok: true, meta: { mode: "already-running", runId: "run_1" } });
+      expect(client.steers).toHaveLength(3);
 
       // Verify NO "Queued" chat notice was posted
       const queuedStops = stops.filter((s) => s.event === "Queued");
       expect(queuedStops).toHaveLength(0);
+
+      // Finish the turn: all 3 steered swarm messages settle individually as delivered
+      client.finishTurn("end_turn");
+      await runner.settled();
+
+      expect(settledSwarm).toEqual([
+        { msgId: "msg_1", outcome: { kind: "delivered" } },
+        { msgId: "msg_2", outcome: { kind: "delivered" } },
+        { msgId: "msg_3", outcome: { kind: "delivered" } },
+      ]);
+      expect(runner.isSwarmPending("msg_1")).toBe(false);
+    });
+
+    it("queues swarm messages (never steers) when run ownership is foreign or unknown, with no Queued notice", async () => {
+      const { runner, client, stops } = makeRunner();
+      client.setRunId("20260918_1", "run_foreign");
+      client.ownership = "foreign";
+
+      await runner.deliver("c1", "turn 1");
+      expect(runner.canSteer()).toBe(false);
+
+      const outcome = await runner.deliver("swarm:msg_foreign", "swarm task", { origin: "swarm" });
+      expect(outcome.ok).toBe(true);
+      expect(outcome.meta?.mode).toBe("queued");
+      expect(client.steers).toHaveLength(0);
+      expect(stops.filter((s) => s.event === "Queued")).toHaveLength(0);
+    });
+
+    it("re-enqueues an unconsumed steered swarm message without Queued notice and settles it on the next turn", async () => {
+      const { runner, client, stops, settledSwarm } = makeRunner();
+      client.setRunId("20260918_1", "run_1");
+      client.ownership = "own";
+      client.steerOutcome = { kind: "steered", messageId: "steer_msg_42" };
+
+      await runner.deliver("c1", "turn 1");
+      const o = await runner.deliver("swarm:msg_uncons", "late steer", { origin: "swarm" });
+      expect(o.meta?.mode).toBe("steered");
+
+      // Goose reports the steer was unconsumed
+      runner.onSteerUnconsumed("steer_msg_42");
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(stops.filter((s) => s.event === "Queued")).toHaveLength(0);
+      expect(runner.queuedItems().map((i) => i.commandId)).toEqual(["swarm:msg_uncons"]);
+
+      // Turn 1 finishes: msg_uncons must NOT settle yet because it moved to queue
+      client.finishTurn("end_turn");
+      await runner.settled();
+      expect(settledSwarm).toEqual([]);
+
+      // Drained turn 2 starts and finishes: msg_uncons settles as delivered
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts).toEqual(["turn 1", "late steer"]);
+      client.finishTurn("end_turn");
+      await runner.settled();
+      expect(settledSwarm).toEqual([{ msgId: "msg_uncons", outcome: { kind: "delivered" } }]);
+    });
+
+    it("settles steered swarm messages as unconfirmed when the running turn disconnects", async () => {
+      const { runner, client, settledSwarm } = makeRunner();
+      client.setRunId("20260918_1", "run_1");
+      client.ownership = "own";
+
+      await runner.deliver("c1", "turn 1");
+      await runner.deliver("swarm:msg_steer_disc", "hello", { origin: "swarm" });
+
+      client.failTurn(new DisconnectedDuringTurn("20260918_1", "run_1", 1006));
+      await runner.settled();
+
+      expect(settledSwarm).toHaveLength(1);
+      expect(settledSwarm[0]!.msgId).toBe("msg_steer_disc");
+      expect((settledSwarm[0]!.outcome as { kind: string }).kind).toBe("unconfirmed");
+    });
+
+    it("batches all queued swarm messages into one turn at turn end and settles/retires each individually", async () => {
+      const inflight = new FakeInflightStore();
+      const { runner, client, settledSwarm } = makeRunner({ inflight });
+      client.ownership = "unknown"; // forces queueing during turn 1
+
+      await runner.deliver("c1", "turn 1");
+      await runner.deliver("swarm:m1", "<swarm_message id=\"m1\">one</swarm_message>", { origin: "swarm" });
+      await runner.deliver("swarm:m2", "<swarm_message id=\"m2\">two</swarm_message>", { origin: "swarm" });
+      await runner.deliver("swarm:m3", "<swarm_message id=\"m3\">three</swarm_message>", { origin: "swarm" });
+
+      expect(runner.queuedItems()).toHaveLength(3);
+      expect(inflight.get("swarm:m1")?.state).toBe("queued");
+      expect(inflight.get("swarm:m2")?.state).toBe("queued");
+      expect(inflight.get("swarm:m3")?.state).toBe("queued");
+
+      // Turn 1 ends -> all 3 drain in ONE turn
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+
+      expect(client.prompts).toHaveLength(2);
+      expect(client.prompts[1]).toBe(
+        "<swarm_message id=\"m1\">one</swarm_message>\n\n" +
+        "<swarm_message id=\"m2\">two</swarm_message>\n\n" +
+        "<swarm_message id=\"m3\">three</swarm_message>",
+      );
+      expect(runner.queuedItems()).toHaveLength(0);
+      expect(inflight.get("swarm:m1")?.state).toBe("sent");
+      expect(inflight.get("swarm:m1")?.batchLeadId).toBeNull();
+      expect(inflight.get("swarm:m2")?.state).toBe("sent");
+      expect(inflight.get("swarm:m2")?.batchLeadId).toBe("swarm:m1");
+      expect(inflight.get("swarm:m3")?.state).toBe("sent");
+      expect(inflight.get("swarm:m3")?.batchLeadId).toBe("swarm:m1");
+
+      // Batched turn finishes -> all 3 settle individually and retire
+      client.finishTurn("end_turn");
+      await runner.settled();
+
+      expect(settledSwarm).toEqual([
+        { msgId: "m1", outcome: { kind: "delivered" } },
+        { msgId: "m2", outcome: { kind: "delivered" } },
+        { msgId: "m3", outcome: { kind: "delivered" } },
+      ]);
+      expect(inflight.get("swarm:m1")).toBeUndefined();
+      expect(inflight.get("swarm:m2")).toBeUndefined();
+      expect(inflight.get("swarm:m3")).toBeUndefined();
+    });
+
+    it("caps swarm batch size (items and chars) and carries remaining items to the next turn in FIFO order", async () => {
+      const { runner, client, settledSwarm } = makeRunner({
+        maxSwarmBatchItems: 2,
+        maxSwarmBatchChars: 20,
+      });
+      client.ownership = "unknown";
+
+      await runner.deliver("c1", "turn 1");
+      await runner.deliver("swarm:b1", "aaaa", { origin: "swarm" }); // 4
+      await runner.deliver("swarm:b2", "bbbb", { origin: "swarm" }); // 4+2+4=10 <= 20 (cap 2 items hit)
+      await runner.deliver("swarm:b3", "cccccccccc", { origin: "swarm" }); // 10
+      await runner.deliver("swarm:b4", "dddddddddddd", { origin: "swarm" }); // 10+2+12=24 > 20 -> next turn!
+      await runner.deliver("swarm:b5", "x".repeat(30), { origin: "swarm" }); // >20 alone, must still drain!
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[1]).toBe("aaaa\n\nbbbb");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[2]).toBe("cccccccccc");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[3]).toBe("dddddddddddd");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[4]).toBe("x".repeat(30));
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+
+      expect(settledSwarm.map((s) => s.msgId)).toEqual(["b1", "b2", "b3", "b4", "b5"]);
+    });
+
+    it("preserves FIFO order across mixed swarm and chat queued items", async () => {
+      const { runner, client } = makeRunner();
+      client.ownership = "unknown";
+
+      await runner.deliver("c0", "turn 0");
+      await runner.deliver("swarm:s1", "s1", { origin: "swarm" });
+      await runner.deliver("swarm:s2", "s2", { origin: "swarm" });
+      await runner.deliver("c_mid", "human mid");
+      await runner.deliver("swarm:s3", "s3", { origin: "swarm" });
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[1]).toBe("s1\n\ns2");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[2]).toBe("human mid");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[3]).toBe("s3");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+    });
+
+    it("requeues all items individually with original texts (no double-concat) when a batched turn hits honkd busy", async () => {
+      const inflight = new FakeInflightStore();
+      const { runner, client, settledSwarm } = makeRunner({ inflight });
+      client.isHonk = true;
+      client.ownership = "unknown";
+
+      await runner.deliver("c1", "turn 1");
+      await runner.deliver("swarm:r1", "one", { origin: "swarm" });
+      await runner.deliver("swarm:r2", "two", { origin: "swarm" });
+
+      // Turn 1 ends -> [r1, r2] drain as one batch, then honkd rejects as busy
+      client.finishTurn("end_turn");
+      await runner.settled();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(client.prompts[1]).toBe("one\n\ntwo");
+
+      client.finishBusy("run_foreign");
+      await runner.settled();
+
+      // Both items are back in queue individually with clean original texts
+      expect(runner.queuedItems().map((i) => ({ id: i.commandId, text: i.text }))).toEqual([
+        { id: "swarm:r1", text: "one" },
+        { id: "swarm:r2", text: "two" },
+      ]);
+      expect(inflight.get("swarm:r1")?.state).toBe("queued");
+      expect(inflight.get("swarm:r1")?.batchLeadId).toBeNull();
+      expect(inflight.get("swarm:r2")?.state).toBe("queued");
+      expect(inflight.get("swarm:r2")?.batchLeadId).toBeNull();
+
+      // Next drain re-batches cleanly without double-concatenating
+      await runner.maybeDrain({ probe: true });
+      expect(client.prompts[2]).toBe("one\n\ntwo");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      expect(settledSwarm).toEqual([
+        { msgId: "r1", outcome: { kind: "delivered" } },
+        { msgId: "r2", outcome: { kind: "delivered" } },
+      ]);
+    });
+
+    it("persists steered swarm ids in goose_inflight_turns with batchLeadId and retires them on turn end", async () => {
+      const inflight = new FakeInflightStore();
+      const { runner, client, settledSwarm } = makeRunner({ inflight });
+      client.setRunId("20260918_1", "run_1");
+      client.ownership = "own";
+
+      await runner.deliver("c1", "turn 1");
+      await runner.deliver("swarm:st1", "steered payload", { origin: "swarm" });
+
+      expect(inflight.get("swarm:st1")?.state).toBe("sent");
+      expect(inflight.get("swarm:st1")?.batchLeadId).toBe("c1");
+      expect(runner.activeTurn?.batchedCommandIds).toContain("swarm:st1");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+
+      expect(settledSwarm).toEqual([{ msgId: "st1", outcome: { kind: "delivered" } }]);
+      expect(inflight.get("swarm:st1")).toBeUndefined();
+    });
+
+    it("does not block chat steering when swarm items are queued, and steers queued swarm items once ownership becomes own", async () => {
+      const inflight = new FakeInflightStore();
+      const { runner, client, settledSwarm } = makeRunner({ inflight });
+      client.setRunId("20260918_1", "run_1");
+      client.ownership = "pending"; // turn start window before honkd confirms own
+
+      await runner.deliver("c1", "turn 1");
+      // Swarm messages arrive while pending -> queued
+      const o1 = await runner.deliver("swarm:p1", "msg 1", { origin: "swarm" });
+      const o2 = await runner.deliver("swarm:p2", "msg 2", { origin: "swarm" });
+      expect(o1.meta?.mode).toBe("queued");
+      expect(o2.meta?.mode).toBe("queued");
+      expect(runner.queuedItems()).toHaveLength(2);
+
+      // Ownership flips to own: chat message steers immediately (not blocked by queue),
+      // and onRunStateChange steers the queued swarm items in one FIFO batch
+      client.ownership = "own";
+      const chatOut = await runner.deliver("c_chat", "human steer");
+      expect(chatOut.meta?.mode).toBe("steered");
+
+      runner.onRunStateChange({ state: "running", runId: "run_1", ownership: "own" });
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(runner.queuedItems()).toHaveLength(0);
+      expect(client.steers.map((s) => s.text)).toEqual(["human steer", "msg 1\n\nmsg 2"]);
+      expect(inflight.get("swarm:p1")?.state).toBe("sent");
+      expect(inflight.get("swarm:p1")?.batchLeadId).toBe("c1");
+      expect(inflight.get("swarm:p2")?.state).toBe("sent");
+      expect(inflight.get("swarm:p2")?.batchLeadId).toBe("c1");
+
+      client.finishTurn("end_turn");
+      await runner.settled();
+      expect(settledSwarm).toEqual([
+        { msgId: "p1", outcome: { kind: "delivered" } },
+        { msgId: "p2", outcome: { kind: "delivered" } },
+      ]);
+    });
+
+    it("holds honkd steered swarm settle during brief grace so a trailing _honk/steer_unconsumed prevents premature verified", async () => {
+      const inflight = new FakeInflightStore();
+      const { runner, client, settledSwarm } = makeRunner({
+        inflight,
+        steerSettleGraceMs: 40,
+      });
+      client.isHonk = true;
+      client.setRunId("20260918_1", "run_1");
+      client.ownership = "own";
+      client.steerOutcome = { kind: "steered", messageId: "steer_late_99" };
+
+      await runner.deliver("c1", "turn 1");
+      await runner.deliver("swarm:late_1", "late steered msg", { origin: "swarm" });
+
+      // Turn 1 finishes FIRST, before _honk/steer_unconsumed arrives
+      client.finishTurn("end_turn");
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Trailing _honk/steer_unconsumed arrives within grace window
+      runner.onSteerUnconsumed("steer_late_99");
+      await runner.settled();
+
+      // Must NOT have been settled as delivered on turn 1!
+      expect(settledSwarm).toEqual([]);
+      // Because turn 1 had already cleared, onSteerUnconsumed queued and drained it into turn 2
+      await new Promise((r) => setTimeout(r, 15));
+      expect(client.prompts).toEqual(["turn 1", "late steered msg"]);
+      expect(inflight.get("swarm:late_1")?.state).toBe("sent");
+      client.finishTurn("end_turn");
+      await runner.settled();
+
+      expect(settledSwarm).toEqual([{ msgId: "late_1", outcome: { kind: "delivered" } }]);
     });
 
     it("does not post a Queued notice on enqueue even without explicit origin if commandId starts with swarm:", async () => {

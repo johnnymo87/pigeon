@@ -3,7 +3,7 @@ import type { BackendDeletedOutcome } from "./session-gone";
 import { GOOSE_BACKEND_KIND } from "./goose/backend-kind.js";
 import { registerGooseSession } from "./goose/register-session.js";
 import { ensureGooseSwarmMailbox } from "./goose/swarm-mailbox.js";
-import { sanitiseIdPart } from "./goose/session-runner.js";
+import { sanitiseIdPart, type GooseQueueSnapshot } from "./goose/session-runner.js";
 import { renderHookTurn, capText, type HookTurnEndedEvent } from "./goose/render-turn.js";
 import { parseGooseUsage } from "./goose/usage-footer.js";
 import { isNotifyPolicy, NOTIFY_POLICIES, type NotifyPolicy } from "./storage/session-origin-repo";
@@ -356,6 +356,11 @@ export interface AppOptions {
     sessionId: string,
     signal?: AbortSignal,
   ) => Promise<{ unbound: number }>;
+  /**
+   * Look up live goose runner queue/busy/steer state for a session.
+   * Used by `POST /swarm/send` and `GET /swarm/queue` (pigeon-76dr).
+   */
+  gooseQueueStatus?: (sessionId: string) => GooseQueueSnapshot | undefined;
   /**
    * The worker's `GET /sessions/remote`, for `GET /swarm/remote-sessions` (pigeon-k0qn.9).
    * Absent on a host with no worker connection; the route then answers 503 `no_worker`.
@@ -1053,7 +1058,119 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           return Response.json({ accepted: true, msg_id: msgId, banked: true }, { status: 202 });
         }
 
-        return Response.json({ accepted: true, msg_id: msgId }, { status: 202 });
+        const now = nowFn();
+        let queue:
+          | {
+              status: "queued" | "steering";
+              depth: number;
+              oldest_age_ms: number;
+              oldest_queued_at?: number;
+            }
+          | undefined;
+        if (f.to) {
+          const targetSession = storage.sessions.get(f.to);
+          if (targetSession?.backendKind === GOOSE_BACKEND_KIND && targetSession.backendEndpoint) {
+            const snap = options.gooseQueueStatus?.(f.to);
+            const inflightRows = storage.gooseInflight.listBySession(f.to);
+            const queuedRows = inflightRows.filter((r) => r.state === "queued");
+            const hasSentRow = inflightRows.some((r) => r.state === "sent");
+            const existingDepth = Math.max(snap?.depth ?? 0, queuedRows.length);
+            const oldestCandidates = [snap?.oldestQueuedAt, queuedRows[0]?.createdAt].filter(
+              (v): v is number => typeof v === "number",
+            );
+            const existingOldestQueuedAt =
+              oldestCandidates.length > 0 ? Math.min(...oldestCandidates) : null;
+            const busy = Boolean(snap?.busy) || hasSentRow;
+            const canSteer = Boolean(snap?.canSteer) && existingDepth === 0;
+            if (existingDepth > 0 || (busy && !canSteer)) {
+              const oldestQueuedAt = existingOldestQueuedAt ?? now;
+              queue = {
+                status: "queued",
+                depth: existingDepth + 1,
+                oldest_age_ms: Math.max(0, now - oldestQueuedAt),
+                oldest_queued_at: oldestQueuedAt,
+              };
+            } else if (busy && canSteer) {
+              queue = {
+                status: "steering",
+                depth: 0,
+                oldest_age_ms: 0,
+              };
+            }
+          }
+        }
+
+        return Response.json(
+          { accepted: true, msg_id: msgId, ...(queue ? { queue } : {}) },
+          { status: 202 },
+        );
+      }
+
+      if (request.method === "GET" && url.pathname === "/swarm/queue") {
+        const now = nowFn();
+        const sessionParam = url.searchParams.get("session")?.trim();
+        if (sessionParam) {
+          const snap = options.gooseQueueStatus?.(sessionParam);
+          const inflightRows = storage.gooseInflight.listBySession(sessionParam);
+          const queuedRows = inflightRows.filter((r) => r.state === "queued");
+          const hasSentRow = inflightRows.some((r) => r.state === "sent");
+          const depth = Math.max(snap?.depth ?? 0, queuedRows.length);
+          const oldestCandidates = [snap?.oldestQueuedAt, queuedRows[0]?.createdAt].filter(
+            (v): v is number => typeof v === "number",
+          );
+          const oldestQueuedAt =
+            oldestCandidates.length > 0 ? Math.min(...oldestCandidates) : null;
+          const busy = Boolean(snap?.busy) || hasSentRow;
+          const canSteer = Boolean(snap?.canSteer) && depth === 0;
+          return Response.json({
+            session_id: sessionParam,
+            runner_active: snap !== undefined,
+            busy,
+            can_steer: canSteer,
+            depth,
+            oldest_queued_at: oldestQueuedAt,
+            oldest_age_ms: oldestQueuedAt !== null ? Math.max(0, now - oldestQueuedAt) : 0,
+          });
+        }
+
+        const allRows = storage.gooseInflight.listAll();
+        const bySession = new Map<string, { depth: number; oldestQueuedAt: number; hasSent: boolean }>();
+        for (const r of allRows) {
+          const existing = bySession.get(r.sessionId) ?? {
+            depth: 0,
+            oldestQueuedAt: Number.POSITIVE_INFINITY,
+            hasSent: false,
+          };
+          if (r.state === "queued") {
+            existing.depth++;
+            if (r.createdAt < existing.oldestQueuedAt) existing.oldestQueuedAt = r.createdAt;
+          } else if (r.state === "sent") {
+            existing.hasSent = true;
+          }
+          bySession.set(r.sessionId, existing);
+        }
+        const sessions = [...bySession.entries()]
+          .filter(([, info]) => info.depth > 0)
+          .map(([sid, info]) => {
+            const snap = options.gooseQueueStatus?.(sid);
+            const depth = Math.max(snap?.depth ?? 0, info.depth);
+            const oldestCandidates = [
+              snap?.oldestQueuedAt,
+              Number.isFinite(info.oldestQueuedAt) ? info.oldestQueuedAt : null,
+            ].filter((v): v is number => typeof v === "number");
+            const oldestQueuedAt =
+              oldestCandidates.length > 0 ? Math.min(...oldestCandidates) : null;
+            return {
+              session_id: sid,
+              busy: Boolean(snap?.busy) || info.hasSent,
+              can_steer: Boolean(snap?.canSteer) && depth === 0,
+              depth,
+              oldest_queued_at: oldestQueuedAt,
+              oldest_age_ms: oldestQueuedAt !== null ? Math.max(0, now - oldestQueuedAt) : 0,
+            };
+          })
+          .sort((a, b) => (a.oldest_queued_at ?? 0) - (b.oldest_queued_at ?? 0));
+        return Response.json({ sessions });
       }
 
       if (request.method === "POST" && url.pathname === "/swarm/schedule") {

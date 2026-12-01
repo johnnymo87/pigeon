@@ -14,6 +14,7 @@ export interface GooseInflightRecord {
   lastAliveAt: number;
   cleanSuspend: boolean;
   state: GooseInflightState;
+  batchLeadId?: string | null;
 }
 
 export interface InsertGooseInflightInput {
@@ -28,16 +29,19 @@ export interface InsertGooseInflightInput {
   lastAliveAt?: number;
   cleanSuspend?: boolean;
   state?: GooseInflightState;
+  batchLeadId?: string | null;
 }
 
 export interface GooseInflightStore {
   insert(input: InsertGooseInflightInput, now?: number): void;
   delete(commandId: string): boolean;
   listAll(): GooseInflightRecord[];
+  listBySession?(sessionId: string): GooseInflightRecord[];
   touchAlive(commandId: string, now?: number): void;
   markSuspended(commandId: string, now?: number): void;
   markResumed(commandId: string, now?: number): void;
   markSent(commandId: string, now?: number): void;
+  markBatchedSent?(commandId: string, batchLeadId: string, now?: number): void;
   markQueued(commandId: string, now?: number): void;
   bumpAttempts(commandId: string, now?: number): number;
   get(commandId: string): GooseInflightRecord | undefined;
@@ -55,6 +59,7 @@ interface GooseInflightDbRow {
   last_alive_at: number;
   clean_suspend: number;
   state: string;
+  batch_lead_id: string | null;
 }
 
 function toRecord(row: GooseInflightDbRow): GooseInflightRecord {
@@ -70,6 +75,7 @@ function toRecord(row: GooseInflightDbRow): GooseInflightRecord {
     lastAliveAt: row.last_alive_at,
     cleanSuspend: row.clean_suspend === 1,
     state: (row.state as GooseInflightState) || "sent",
+    batchLeadId: row.batch_lead_id ?? null,
   };
 }
 
@@ -84,6 +90,7 @@ export class GooseInflightRepository implements GooseInflightStore {
     const cleanSuspend = input.cleanSuspend ? 1 : 0;
     const isHonk = input.isHonk ? 1 : 0;
     const state = input.state ?? "sent";
+    const batchLeadId = input.batchLeadId ?? null;
 
     this.db
       .prepare(
@@ -98,8 +105,9 @@ export class GooseInflightRepository implements GooseInflightStore {
           updated_at,
           last_alive_at,
           clean_suspend,
-          state
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          state,
+          batch_lead_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.commandId,
@@ -113,6 +121,7 @@ export class GooseInflightRepository implements GooseInflightStore {
         lastAliveAt,
         cleanSuspend,
         state,
+        batchLeadId,
       );
   }
 
@@ -127,7 +136,7 @@ export class GooseInflightRepository implements GooseInflightStore {
     const row = this.db
       .prepare(
         `SELECT command_id, session_id, backend_session_id, is_honk, prompt_text,
-                recovery_attempts, created_at, updated_at, last_alive_at, clean_suspend, state
+                recovery_attempts, created_at, updated_at, last_alive_at, clean_suspend, state, batch_lead_id
          FROM goose_inflight_turns WHERE command_id = ?`,
       )
       .get(commandId) as GooseInflightDbRow | undefined;
@@ -138,11 +147,24 @@ export class GooseInflightRepository implements GooseInflightStore {
     const rows = this.db
       .prepare(
         `SELECT command_id, session_id, backend_session_id, is_honk, prompt_text,
-                recovery_attempts, created_at, updated_at, last_alive_at, clean_suspend, state
+                recovery_attempts, created_at, updated_at, last_alive_at, clean_suspend, state, batch_lead_id
          FROM goose_inflight_turns
          ORDER BY created_at ASC, command_id ASC`,
       )
       .all() as GooseInflightDbRow[];
+    return rows.map(toRecord);
+  }
+
+  listBySession(sessionId: string): GooseInflightRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT command_id, session_id, backend_session_id, is_honk, prompt_text,
+                recovery_attempts, created_at, updated_at, last_alive_at, clean_suspend, state, batch_lead_id
+         FROM goose_inflight_turns
+         WHERE session_id = ?
+         ORDER BY created_at ASC, command_id ASC`,
+      )
+      .all(sessionId) as GooseInflightDbRow[];
     return rows.map(toRecord);
   }
 
@@ -173,15 +195,23 @@ export class GooseInflightRepository implements GooseInflightStore {
   markSent(commandId: string, now: number = Date.now()): void {
     this.db
       .prepare(
-        "UPDATE goose_inflight_turns SET state = 'sent', last_alive_at = ?, updated_at = ? WHERE command_id = ?",
+        "UPDATE goose_inflight_turns SET state = 'sent', batch_lead_id = NULL, last_alive_at = ?, updated_at = ? WHERE command_id = ?",
       )
       .run(now, now, commandId);
+  }
+
+  markBatchedSent(commandId: string, batchLeadId: string, now: number = Date.now()): void {
+    this.db
+      .prepare(
+        "UPDATE goose_inflight_turns SET state = 'sent', batch_lead_id = ?, last_alive_at = ?, updated_at = ? WHERE command_id = ?",
+      )
+      .run(batchLeadId, now, now, commandId);
   }
 
   markQueued(commandId: string, now: number = Date.now()): void {
     this.db
       .prepare(
-        "UPDATE goose_inflight_turns SET state = 'queued', last_alive_at = ?, updated_at = ? WHERE command_id = ?",
+        "UPDATE goose_inflight_turns SET state = 'queued', batch_lead_id = NULL, last_alive_at = ?, updated_at = ? WHERE command_id = ?",
       )
       .run(now, now, commandId);
   }

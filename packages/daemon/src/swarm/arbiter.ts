@@ -674,7 +674,7 @@ export class SwarmArbiter {
           try {
             await this.gooseDeliver(target, `swarm:${next.msgId}`, prompt);
           } catch (err) {
-            if (err instanceof TargetUnavailableError) throw err;
+            if (err instanceof TargetUnavailableError || err instanceof PermanentDeliveryError) throw err;
             throw new TargetUnavailableError(
               `goose delivery failed for target ${target}: ${err instanceof Error ? err.message : String(err)}`,
             );
