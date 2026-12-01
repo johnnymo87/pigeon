@@ -555,6 +555,47 @@ describe("remote-launch-receiver", () => {
       ]);
     });
 
+    it("refuses swarm_unavailable without prompting when honkd does not enable swarm tools", async () => {
+      const deps = makeDeps({
+        gooseLaunch: makeGooseDeps({
+          createMintClient: () => ({
+            connect: connectMock,
+            newSession: newSessionMock,
+            newSessionWithMeta: vi.fn().mockResolvedValue({
+              sessionId: "20261130_99",
+              swarmEnabled: false,
+              swarmError: "swarm mcp failed to start",
+            }),
+            setConfigOption: setConfigOptionMock,
+            listModels: listModelsMock,
+            close: closeMock,
+          }),
+        }),
+      });
+      const item = {
+        item: "launch",
+        from_machine: "devbox",
+        launch_id: "lnch_no_swarm",
+        from: "gse_sender12345",
+        directory: "/home/dev/projects/pigeon",
+        prompt: "p",
+        expires_at: now + 60_000,
+      };
+
+      await processLaunchItems(deps, [item]);
+
+      expect(deliverMock).not.toHaveBeenCalled();
+      expect(markRemoteReachableMock).not.toHaveBeenCalled();
+      expect(closeMock).toHaveBeenCalledTimes(1);
+      expect(ackMock).toHaveBeenCalledWith([
+        { kind: "launch", from_machine: "devbox", launch_id: "lnch_no_swarm", outcome: "refused", reason: "swarm_unavailable" },
+      ]);
+      const record = storage.remoteLaunch.inbound.get("devbox", "lnch_no_swarm");
+      expect(record?.state).toBe("settled");
+      expect(record?.outcome).toBe("refused");
+      expect(record?.reason).toBe("swarm_unavailable");
+    });
+
     it("reports unconfirmed (no session_id) when session/new times out", async () => {
       newSessionMock.mockImplementation(() => new Promise(() => {}));
       const deps = makeDeps({

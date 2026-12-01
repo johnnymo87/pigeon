@@ -974,6 +974,19 @@ export class GooseAcpClient {
    * parameter that silently does nothing.
    */
   async newSession(cwd: string): Promise<string> {
+    return (await this.newSessionWithMeta(cwd)).sessionId;
+  }
+
+  /**
+   * Like {@link newSession}, but also surfaces honkd's `_meta.honk.swarm`
+   * status so callers that require swarm tools (e.g. `swarm_launch`) can
+   * verify them before prompting the session.
+   */
+  async newSessionWithMeta(cwd: string): Promise<{
+    sessionId: string;
+    swarmEnabled: boolean;
+    swarmError?: string;
+  }> {
     const requested = this.opts.sessionExtensions ?? DEFAULT_SESSION_EXTENSIONS;
     const res = await this.call("session/new", {
       cwd,
@@ -985,7 +998,21 @@ export class GooseAcpClient {
       throw new GooseProtocolError(-1, "session/new returned no sessionId");
     }
     this.assertExactExtensions(sid, requested, res.result);
-    return sid;
+    const meta = res.result?._meta as Record<string, unknown> | undefined;
+    const honkMeta = meta?.honk as Record<string, unknown> | undefined;
+    const swarmMeta = honkMeta?.swarm as
+      | { enabled?: unknown; error?: { message?: unknown } }
+      | undefined;
+    const swarmEnabled = swarmMeta?.enabled === true;
+    const swarmError =
+      typeof swarmMeta?.error?.message === "string"
+        ? swarmMeta.error.message
+        : undefined;
+    return {
+      sessionId: sid,
+      swarmEnabled,
+      ...(swarmError !== undefined ? { swarmError } : {}),
+    };
   }
 
   /**
@@ -1263,7 +1290,17 @@ export class GooseAcpClient {
     }
   }
 
-  async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+  async setConfigOption(
+    sessionId: string,
+    configId: AllowedConfigOptionId,
+    value: string,
+  ): Promise<void> {
+    if (!(ALLOWED_CONFIG_OPTION_IDS as readonly string[]).includes(configId)) {
+      throw new Error(
+        `goose acp client refused disallowed configId ${String(configId)} `
+          + `(allowed: ${ALLOWED_CONFIG_OPTION_IDS.join(", ")})`,
+      );
+    }
     const res = await this.call(
       "session/set_config_option",
       { sessionId, configId, value },
@@ -1815,6 +1852,14 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  * `_honk/model/list` reads honkd's configured model catalog; neither executes
  * any tool.
  */
+export const ALLOWED_CONFIG_OPTION_IDS = [
+  "provider",
+  "model",
+  "thinking_effort",
+] as const;
+
+export type AllowedConfigOptionId = (typeof ALLOWED_CONFIG_OPTION_IDS)[number];
+
 export const ALLOWED_ACP_METHODS = [
   "initialize",
   "session/new",

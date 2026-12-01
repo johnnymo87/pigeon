@@ -83,6 +83,7 @@ export async function runDefaultModelCmd(
 
   return new Promise<string | null>((resolve) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const finish = (val: string | null) => {
       if (settled) return;
       settled = true;
@@ -138,7 +139,7 @@ export async function runDefaultModelCmd(
       }
     };
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       killChild();
       log("default-model-cmd timed out; using server default", { cmdPath, timeoutMs });
       finish(null);

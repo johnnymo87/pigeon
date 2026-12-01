@@ -1483,6 +1483,17 @@ describe("GooseAcpClient", () => {
       }
     });
 
+    it("setConfigOption rejects disallowed configIds at runtime", async () => {
+      const peer = new FakePeer();
+      autoHandshake(peer);
+      const client = makeClient(peer);
+      await client.connect();
+
+      await expect(
+        client.setConfigOption("s1", "mode" as never, "auto"),
+      ).rejects.toThrow(/refused disallowed configId mode/);
+    });
+
     it("sends session/cancel notification with no id and backend sessionId", async () => {
       const peer = new FakePeer();
       autoHandshake(peer);

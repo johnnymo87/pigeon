@@ -28,6 +28,7 @@ import { isValidTag, truncate } from "../worker/tag-ingest";
 import { classifyReachability } from "../goose/preflight";
 import { registerGooseSession } from "../goose/register-session";
 import type { GooseLaunchRunner, GooseMintClient } from "../goose/launch-ingest";
+import type { AllowedConfigOptionId } from "../goose/acp-client";
 import {
   resolveDefaultModelCmdPath,
   runDefaultModelCmd,
@@ -44,7 +45,7 @@ export const REASON_RE = /^[a-z0-9_]{1,64}$/;
 const DEFAULT_EFFORT = "medium";
 const DEFAULT_CONNECT_MS = 10_000;
 const DEFAULT_CREATE_MS = 20_000;
-const DEFAULT_CONFIG_MS = 10_000;
+const DEFAULT_CONFIG_MS = 5_000;
 const DEFAULT_PROMPT_MS = 20_000;
 
 export interface LaunchAckItem {
@@ -57,7 +58,12 @@ export interface LaunchAckItem {
 }
 
 export interface GooseRemoteLaunchMintClient extends GooseMintClient {
-  setConfigOption?(sessionId: string, configId: string, value: string): Promise<void>;
+  newSessionWithMeta?(cwd: string): Promise<{
+    sessionId: string;
+    swarmEnabled: boolean;
+    swarmError?: string;
+  }>;
+  setConfigOption?(sessionId: string, configId: AllowedConfigOptionId, value: string): Promise<void>;
   listModels?(sessionId: string): Promise<ModelListResult | null>;
 }
 
@@ -568,16 +574,19 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
   }
 
   // 8b. Resolve default model via model-switch hook (fail-open).
-  const hookModel = goose.resolveDefaultModel
-    ? await goose.resolveDefaultModel(tag).catch((err) => {
-        log("resolveDefaultModel threw; using server default", { err: String(err) });
-        return null;
-      })
-    : await defaultResolveModel(tag, log);
+  const hookModel = await (goose.resolveDefaultModel
+    ? goose.resolveDefaultModel(tag)
+    : defaultResolveModel(tag, log)
+  ).catch((err) => {
+    log("resolveDefaultModel threw; using server default", { err: String(err) });
+    return null;
+  });
 
-  // 8c. Connect + session/new + apply hook model & thinking_effort=medium.
+  // 8c. Connect + session/new + verify swarm tools + apply hook model & thinking_effort=medium.
   const client = goose.createMintClient(goose.acpUrl, token);
   let backendSessionId: string;
+  let swarmEnabled = true;
+  let swarmError: string | undefined;
   try {
     await withStepDeadline(client.connect(), connectMs, "connect");
   } catch (err) {
@@ -600,7 +609,14 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
   }
 
   try {
-    backendSessionId = await withStepDeadline(client.newSession(resolvedDir), createMs, "session/new");
+    if (client.newSessionWithMeta) {
+      const created = await withStepDeadline(client.newSessionWithMeta(resolvedDir), createMs, "session/new");
+      backendSessionId = created.sessionId;
+      swarmEnabled = created.swarmEnabled;
+      swarmError = created.swarmError;
+    } else {
+      backendSessionId = await withStepDeadline(client.newSession(resolvedDir), createMs, "session/new");
+    }
   } catch (err) {
     try { client.close(); } catch { /* ignore */ }
     const postNow = (deps.nowFn ?? Date.now)();
@@ -633,6 +649,30 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
         postNow,
       );
     }
+    return;
+  }
+
+  if (!swarmEnabled) {
+    try { client.close(); } catch { /* ignore */ }
+    const postNow = (deps.nowFn ?? Date.now)();
+    log("honkd did not enable swarm tools on new session; refusing swarm_unavailable", {
+      fromMachine,
+      launchId,
+      backendSessionId,
+      ...(swarmError ? { swarmError } : {}),
+    });
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "refused", null, "swarm_unavailable", postNow);
+    await sendAck(
+      deps,
+      {
+        kind: "launch",
+        from_machine: fromMachine,
+        launch_id: launchId,
+        outcome: "refused",
+        reason: "swarm_unavailable",
+      },
+      postNow,
+    );
     return;
   }
 
