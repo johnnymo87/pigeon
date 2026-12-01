@@ -36,6 +36,7 @@ import { DirectSlackAlarm } from "./direct-slack-alarm";
 import { launchCapability } from "./launch-capability";
 import { OutboxSender } from "./worker/outbox-sender";
 import { SwarmArbiter } from "./swarm/arbiter";
+import { PermanentDeliveryError } from "./swarm/envelope";
 import { AlertDrainer, DEFAULT_DRAIN_INTERVAL_MS, type AlertDrainerNotifier } from "./swarm/alert-drainer";
 import { DeliveryWatchdog } from "./swarm/delivery-watchdog";
 import { makeWatchdogResolveClients } from "./swarm/watchdog-client-resolver";
@@ -1136,6 +1137,9 @@ const swarmArbiter = (config.opencodeUrl || ingressRouter || gooseRunners)
             const runner = gooseRunners.get(row);
             const outcome = await runner.deliver(commandId, text, { origin: "swarm" });
             if (!outcome.ok) {
+              if (outcome.meta?.mode === "steer-timeout") {
+                throw new PermanentDeliveryError(outcome.error ?? "goose did not acknowledge the steer");
+              }
               throw new Error(outcome.error ?? "goose delivery refused");
             }
           }

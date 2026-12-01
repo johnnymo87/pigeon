@@ -1124,6 +1124,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           const canSteer = Boolean(snap?.canSteer) && depth === 0;
           return Response.json({
             session_id: sessionParam,
+            runner_active: snap !== undefined,
             busy,
             can_steer: canSteer,
             depth,

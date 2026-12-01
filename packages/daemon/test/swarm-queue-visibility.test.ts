@@ -139,6 +139,7 @@ describe("swarm queue visibility (pigeon-76dr)", () => {
     const qBody = (await qRes.json()) as Record<string, unknown>;
     expect(qBody).toEqual({
       session_id: "gse_busy",
+      runner_active: true,
       busy: true,
       can_steer: false,
       depth: 2,

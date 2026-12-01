@@ -229,6 +229,12 @@ export interface GooseSessionRunnerOptions {
   maxSwarmBatchChars?: number;
   /** Max swarm messages combined into one batched drain turn. Defaults to 25. */
   maxSwarmBatchItems?: number;
+  /**
+   * Brief grace (ms) at honkd turn end before settling steered swarm messages
+   * whose consumption echo was not observed, so a trailing `_honk/steer_unconsumed`
+   * frame can cancel a premature `delivered` settle. Defaults to 250ms.
+   */
+  steerSettleGraceMs?: number;
 }
 
 interface Turn {
@@ -282,6 +288,12 @@ interface Turn {
   batchedItems?: QueuedItem[];
   /** Swarm commandIds steered into this turn while it was running. */
   steeredSwarmCommandIds?: Set<string>;
+  /** Maps steered swarm commandId -> steer messageId (for consumption tracking). */
+  steeredMessageIds?: Map<string, string>;
+  /** Steer messageIds observed consumed via user_message_chunk during this turn. */
+  consumedSteerMessageIds?: Set<string>;
+  /** Set once finishTurn has run its final settle for this turn. */
+  finalOutcome?: SwarmSettleOutcome;
 }
 
 // "chat" is a human chat turn. Never persisted: it is re-derived from the command id (pigeon-4ogz.25).
@@ -322,6 +334,7 @@ export interface GooseQueueSnapshot {
 
 export const DEFAULT_MAX_SWARM_BATCH_CHARS = 32_000;
 export const DEFAULT_MAX_SWARM_BATCH_ITEMS = 25;
+const DEFAULT_STEER_SETTLE_GRACE_MS = 250;
 
 const TOUCH_ALIVE_INTERVAL_MS = 60_000; // ~1/min throttled touchAlive (R1)
 const DEFAULT_DRAIN_FALLBACK_INTERVAL_MS = 2 * 60 * 1000; // 2 minutes (Item 6)
@@ -435,10 +448,13 @@ export class GooseSessionRunner {
       images?: readonly GooseImageContent[];
       createdAt: number;
       turn?: Turn;
+      /** For batched queued steers, the original individual items to re-enqueue if unconsumed. */
+      batchItems?: QueuedItem[];
     }
   >();
   private unconsumedSteerIds = new Map<string, number>();
   private draining = false;
+  private steeringQueued = false;
   private drainFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   private recoveryResolvedOrAttached: Promise<void> | undefined;
   private resolveRecoveryAttached: (() => void) | undefined;
@@ -529,6 +545,7 @@ export class GooseSessionRunner {
 
   onRunStateChange(_view?: RunStateInfo): void {
     this.scheduleDrain();
+    this.scheduleSteerQueued();
   }
 
   async onPermissionDeferred(detail: { held: boolean; ownership: RunOwnership }): Promise<void> {
@@ -590,32 +607,60 @@ export class GooseSessionRunner {
       return;
     }
     this.sentSteers.delete(messageId);
-    steer.turn?.steeredSwarmCommandIds?.delete(steer.commandId);
 
-    void this.enqueue(
-      steer.commandId,
-      steer.text,
-      "your message reached goose too late for the turn it was added to; queued",
-      resolveTurnOrigin(steer.commandId),
-      steer.images,
-    ).catch((err) => {
-      this.log("goose runner: onSteerUnconsumed enqueue failed", {
-        sessionId: this.sessionId,
-        messageId,
-        error: err instanceof Error ? err.message : String(err),
+    const itemsToRequeue: Array<{
+      commandId: string;
+      text: string;
+      images?: readonly GooseImageContent[];
+      origin: GooseTurnOrigin;
+    }> = steer.batchItems
+      ? steer.batchItems.map((i) => ({
+          commandId: i.commandId,
+          text: i.text,
+          images: i.images,
+          origin: resolveTurnOrigin(i.commandId, i.origin),
+        }))
+      : [
+          {
+            commandId: steer.commandId,
+            text: steer.text,
+            images: steer.images,
+            origin: resolveTurnOrigin(steer.commandId),
+          },
+        ];
+
+    for (const item of itemsToRequeue) {
+      steer.turn?.steeredSwarmCommandIds?.delete(item.commandId);
+      steer.turn?.steeredMessageIds?.delete(item.commandId);
+      void this.enqueue(
+        item.commandId,
+        item.text,
+        "your message reached goose too late for the turn it was added to; queued",
+        item.origin,
+        item.images,
+      ).catch((err) => {
+        this.log("goose runner: onSteerUnconsumed enqueue failed", {
+          sessionId: this.sessionId,
+          messageId,
+          commandId: item.commandId,
+          error: err instanceof Error ? err.message : String(err),
+        });
       });
-    });
+    }
   }
 
   get activeTurn(): { commandId: string; batchedCommandIds?: string[] } | undefined {
     if (!this.turn) return undefined;
-    const batchedCommandIds = this.turn.batchedItems?.map((i) => i.commandId);
-    return batchedCommandIds && batchedCommandIds.length > 0
-      ? { commandId: this.turn.commandId, batchedCommandIds }
+    const extras = [
+      ...(this.turn.batchedItems?.map((i) => i.commandId) ?? []),
+      ...(this.turn.steeredSwarmCommandIds ? [...this.turn.steeredSwarmCommandIds] : []),
+    ];
+    return extras.length > 0
+      ? { commandId: this.turn.commandId, batchedCommandIds: extras }
       : { commandId: this.turn.commandId };
   }
 
-  private turnSwarmCommandIds(turn: Turn): string[] {
+  private turnLeadAndBatchedSwarmIds(turn: Turn): string[] {
     const ids: string[] = [];
     if (turn.commandId.startsWith("swarm:")) ids.push(turn.commandId);
     if (turn.batchedItems) {
@@ -623,17 +668,18 @@ export class GooseSessionRunner {
         if (item.commandId.startsWith("swarm:")) ids.push(item.commandId);
       }
     }
-    if (turn.steeredSwarmCommandIds) {
-      for (const cmdId of turn.steeredSwarmCommandIds) {
-        if (cmdId.startsWith("swarm:")) ids.push(cmdId);
-      }
-    }
     return ids;
   }
 
-  private settleSwarmTurn(turn: Turn, outcome: SwarmSettleOutcome, allowLateDelivered = false): void {
+  private settleSwarmIds(
+    turn: Turn,
+    cmdIds: Iterable<string>,
+    outcome: SwarmSettleOutcome,
+    allowLateDelivered = false,
+  ): void {
     const settled = (turn.settledSwarmIds ??= new Set<string>());
-    for (const cmdId of this.turnSwarmCommandIds(turn)) {
+    for (const cmdId of cmdIds) {
+      if (!cmdId.startsWith("swarm:")) continue;
       if (settled.has(cmdId) && !allowLateDelivered) continue;
       settled.add(cmdId);
       const msgId = cmdId.slice(6);
@@ -641,8 +687,40 @@ export class GooseSessionRunner {
     }
   }
 
-  retire(turn: { commandId: string; batchedItems?: QueuedItem[] }): void {
-    const ids = [turn.commandId, ...(turn.batchedItems?.map((i) => i.commandId) ?? [])];
+  private settleSwarmTurn(
+    turn: Turn,
+    outcome: SwarmSettleOutcome,
+    allowLateDelivered = false,
+    includeSteered = true,
+  ): void {
+    turn.finalOutcome = outcome;
+    this.settleSwarmIds(turn, this.turnLeadAndBatchedSwarmIds(turn), outcome, allowLateDelivered);
+    if (includeSteered && turn.steeredSwarmCommandIds) {
+      this.settleSwarmIds(turn, turn.steeredSwarmCommandIds, outcome, allowLateDelivered);
+    }
+  }
+
+  private hasUnconfirmedSteeredSwarm(turn: Turn): boolean {
+    if (!turn.steeredSwarmCommandIds || turn.steeredSwarmCommandIds.size === 0) return false;
+    for (const cmdId of turn.steeredSwarmCommandIds) {
+      const msgId = turn.steeredMessageIds?.get(cmdId);
+      if (!msgId || !turn.consumedSteerMessageIds?.has(msgId)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  retire(turn: {
+    commandId: string;
+    batchedItems?: QueuedItem[];
+    steeredSwarmCommandIds?: Set<string>;
+  }): void {
+    const ids = [
+      turn.commandId,
+      ...(turn.batchedItems?.map((i) => i.commandId) ?? []),
+      ...(turn.steeredSwarmCommandIds ? [...turn.steeredSwarmCommandIds] : []),
+    ];
     for (const commandId of ids) {
       try {
         this.opts.inflight?.delete(commandId);
@@ -906,16 +984,18 @@ export class GooseSessionRunner {
     }
 
     // 3c. this.turn set (our turn in flight):
-    // Both chat and swarm origins steer when pigeon confirms it owns the live run
-    // (`ownsActiveRun() && runId`) and nothing is already queued ahead of it.
-    // Otherwise (foreign/unknown ownership, no run id yet, or queue non-empty to
-    // preserve FIFO order) -> enqueue.
+    // Chat steers whenever pigeon confirms it owns the live run (`ownsActiveRun() && runId`),
+    // matching pre-pigeon-76dr behavior even if items are queued.
+    // Swarm steers when pigeon confirms it owns the live run AND nothing is queued ahead of it
+    // (preserving FIFO order; queued swarm items are steered in FIFO order as soon as ownership
+    // becomes `own` via `onRunStateChange` -> `maybeSteerQueued`).
+    // Otherwise (foreign/unknown ownership, no run id yet, or swarm behind a non-empty queue) -> enqueue.
     // A recovered turn (picked up after a pigeon restart) steers too once its run is
     // confirmed own: the reattaching resend replays the session with session/load,
     // and the replay is what confirms it (bead eng-agent-platform-555.26). Until
     // then its ownership is "unknown" and messages queue, as before.
     if (this.turn) {
-      if (this.queue.length > 0) {
+      if (origin === "swarm" && this.queue.length > 0) {
         return this.enqueue(commandId, text, undefined, origin, images);
       }
       const isOwn = this.ownsActiveRun();
@@ -982,7 +1062,48 @@ export class GooseSessionRunner {
           });
         }
         if (origin === "swarm" && commandId.startsWith("swarm:")) {
-          (steeringTurn.steeredSwarmCommandIds ??= new Set<string>()).add(commandId);
+          if (this.turn !== steeringTurn && steeringTurn.finalOutcome) {
+            // The turn finished while `await steer(...)` was in flight.
+            // Settle now (matching the finished turn's outcome) so the message
+            // is not stranded on a dead Turn object.
+            this.settleSwarmIds(steeringTurn, [commandId], steeringTurn.finalOutcome, true);
+          } else {
+            (steeringTurn.steeredSwarmCommandIds ??= new Set<string>()).add(commandId);
+            if (messageId) {
+              (steeringTurn.steeredMessageIds ??= new Map<string, string>()).set(commandId, messageId);
+            }
+            const now = Date.now();
+            try {
+              if (this.opts.inflight) {
+                if (this.opts.inflight.get(commandId)) {
+                  if (this.opts.inflight.markBatchedSent) {
+                    this.opts.inflight.markBatchedSent(commandId, steeringTurn.commandId, now);
+                  } else {
+                    this.opts.inflight.markSent(commandId, now);
+                  }
+                } else {
+                  this.opts.inflight.insert(
+                    {
+                      commandId,
+                      sessionId: this.sessionId,
+                      backendSessionId: this.backendSessionId,
+                      isHonk: this.isHonk,
+                      promptText: persistedPromptText(text, images),
+                      state: "sent",
+                      batchLeadId: steeringTurn.commandId,
+                    },
+                    now,
+                  );
+                }
+              }
+            } catch (err) {
+              this.log("goose runner: could not persist steered swarm inflight row", {
+                sessionId: this.sessionId,
+                commandId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
         }
         return { ok: true, meta: { mode: "steered", runId } };
       }
@@ -1026,18 +1147,22 @@ export class GooseSessionRunner {
     const resolvedOrigin = resolveTurnOrigin(commandId, origin);
     const now = Date.now();
     if (this.opts.inflight) {
-      this.opts.inflight.insert(
-        {
-          commandId,
-          sessionId: this.sessionId,
-          backendSessionId: this.backendSessionId,
-          isHonk: this.isHonk,
-          promptText: persistedPromptText(text, images),
-          state: "queued",
-          createdAt: now,
-        },
-        now,
-      );
+      if (this.opts.inflight.get(commandId)) {
+        this.opts.inflight.markQueued(commandId, now);
+      } else {
+        this.opts.inflight.insert(
+          {
+            commandId,
+            sessionId: this.sessionId,
+            backendSessionId: this.backendSessionId,
+            isHonk: this.isHonk,
+            promptText: persistedPromptText(text, images),
+            state: "queued",
+            createdAt: now,
+          },
+          now,
+        );
+      }
     }
 
     this.queue.push({
@@ -1082,6 +1207,163 @@ export class GooseSessionRunner {
         });
       });
     });
+  }
+
+  private scheduleSteerQueued(): void {
+    queueMicrotask(() => {
+      void this.maybeSteerQueued().catch((err: unknown) => {
+        this.log("goose runner: maybeSteerQueued unhandled error", {
+          sessionId: this.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    });
+  }
+
+  /**
+   * When ownership of our active turn becomes `own` (e.g. after the brief
+   * `pending` window at turn start or after recovery replay), steer any
+   * queued swarm messages at the front of the queue into the live turn in
+   * FIFO order (batched up to the normal swarm batch cap).
+   */
+  async maybeSteerQueued(): Promise<void> {
+    if (this.steeringQueued || this.draining) return;
+    if (this.closed || this.suspended || this.drainHeld) return;
+    if (!this.turn || this.queue.length === 0) return;
+    if (!this.ownsActiveRun()) return;
+    const runId = this.runId();
+    if (!runId) return;
+
+    const head = this.queue[0];
+    if (!head || resolveTurnOrigin(head.commandId, head.origin) !== "swarm") return;
+    if (head.images && head.images.length > 0) return;
+
+    this.steeringQueued = true;
+    try {
+      while (
+        !this.closed &&
+        !this.suspended &&
+        !this.drainHeld &&
+        this.turn &&
+        this.queue.length > 0 &&
+        this.ownsActiveRun()
+      ) {
+        const currentRunId = this.runId();
+        if (!currentRunId) break;
+        const first = this.queue[0];
+        if (!first || resolveTurnOrigin(first.commandId, first.origin) !== "swarm") break;
+        if (first.images && first.images.length > 0) break;
+
+        try {
+          await this.ensureConnected();
+        } catch {
+          break;
+        }
+        if (
+          this.closed ||
+          this.suspended ||
+          this.drainHeld ||
+          !this.turn ||
+          !this.ownsActiveRun() ||
+          this.queue[0]?.commandId !== first.commandId
+        ) {
+          break;
+        }
+
+        const steeringTurn: Turn = this.turn;
+        const batch = this.selectDrainBatch();
+        if (batch.length === 0) break;
+        this.queue.splice(0, batch.length);
+        const combinedText = batch.length > 1 ? batch.map((i) => i.text).join("\n\n") : batch[0]!.text;
+
+        let outcome: { kind?: string; messageId?: string };
+        try {
+          outcome = (await withDeadline(
+            this.opts.client.steer(this.backendSessionId, currentRunId, combinedText),
+            NON_TURN_TIMEOUT_MS,
+            "steer",
+          )) as { kind?: string; messageId?: string };
+        } catch (err) {
+          // Put the batch back at the front; do not retry in a tight loop.
+          this.queue.unshift(...batch);
+          this.log("goose runner: queued swarm steer failed, keeping queued", {
+            sessionId: this.sessionId,
+            batchSize: batch.length,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          break;
+        }
+
+        if (outcome?.kind === "steered") {
+          this.opts.touch(this.sessionId);
+          const messageId = outcome.messageId;
+          if (messageId) {
+            this.pruneUnconsumedSteerIds();
+            if (this.unconsumedSteerIds.has(messageId)) {
+              this.unconsumedSteerIds.delete(messageId);
+              this.queue.unshift(...batch);
+              this.scheduleDrain();
+              this.armDrainFallbackTimer();
+              break;
+            }
+            this.pruneSentSteers();
+            this.sentSteers.set(messageId, {
+              commandId: batch[0]!.commandId,
+              text: combinedText,
+              createdAt: Date.now(),
+              turn: steeringTurn,
+              batchItems: batch,
+            });
+          }
+
+          if (this.turn !== steeringTurn && steeringTurn.finalOutcome) {
+            this.settleSwarmIds(
+              steeringTurn,
+              batch.map((i) => i.commandId),
+              steeringTurn.finalOutcome,
+              true,
+            );
+            for (const item of batch) {
+              try {
+                this.opts.inflight?.delete(item.commandId);
+              } catch {
+                /* best effort */
+              }
+            }
+          } else {
+            const now = Date.now();
+            const set = (steeringTurn.steeredSwarmCommandIds ??= new Set<string>());
+            const msgMap = (steeringTurn.steeredMessageIds ??= new Map<string, string>());
+            for (const item of batch) {
+              if (item.commandId.startsWith("swarm:")) {
+                set.add(item.commandId);
+                if (messageId) msgMap.set(item.commandId, messageId);
+              }
+              try {
+                if (this.opts.inflight?.markBatchedSent) {
+                  this.opts.inflight.markBatchedSent(item.commandId, steeringTurn.commandId, now);
+                } else {
+                  this.opts.inflight?.markSent(item.commandId, now);
+                }
+              } catch {
+                /* best effort */
+              }
+            }
+          }
+          if (this.queue.length === 0) {
+            this.clearDrainFallbackTimer();
+          }
+          continue;
+        }
+
+        // no-active-run: put the batch back at the front and let maybeDrain start a turn.
+        this.queue.unshift(...batch);
+        this.scheduleDrain();
+        break;
+      }
+    } finally {
+      this.steeringQueued = false;
+    }
   }
 
   /**
@@ -1778,6 +2060,14 @@ export class GooseSessionRunner {
       }
     }
 
+    if (update.sessionUpdate === "user_message_chunk") {
+      const msgId = typeof update.messageId === "string" ? update.messageId : gooseMessageId(update);
+      if (msgId) {
+        (turn.consumedSteerMessageIds ??= new Set<string>()).add(msgId);
+      }
+      return;
+    }
+
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
       if (turn.text.length > 0) turn.toolSinceText = true;
       return;
@@ -2111,6 +2401,7 @@ export class GooseSessionRunner {
         }
       }
 
+      let deferredSteerOutcome: SwarmSettleOutcome | undefined;
       if (turnFailed) {
         const turnErrorDetail = {
           kind: err.errorKind,
@@ -2142,7 +2433,17 @@ export class GooseSessionRunner {
           });
         }
       } else {
-        this.settleSwarmTurn(turn, { kind: "delivered" }, true);
+        const outcome: SwarmSettleOutcome = { kind: "delivered" };
+        const graceMs = this.opts.steerSettleGraceMs ?? DEFAULT_STEER_SETTLE_GRACE_MS;
+        if (this.isHonk && graceMs > 0 && this.hasUnconfirmedSteeredSwarm(turn)) {
+          // Settle lead + batched items now; hold steered swarm ids whose consumption
+          // echo was not observed for a brief grace so a trailing `_honk/steer_unconsumed`
+          // frame can move them back to the queue before they are marked verified.
+          this.settleSwarmTurn(turn, outcome, true, false);
+          deferredSteerOutcome = outcome;
+        } else {
+          this.settleSwarmTurn(turn, outcome, true);
+        }
       }
 
       await this.postStop({
@@ -2167,7 +2468,27 @@ export class GooseSessionRunner {
             }
           : {}),
       });
-      this.retire(turn);
+
+      if (deferredSteerOutcome) {
+        // Retire lead + batched rows now; keep steered rows until grace completes.
+        this.retire({ commandId: turn.commandId, batchedItems: turn.batchedItems });
+        const graceMs = this.opts.steerSettleGraceMs ?? DEFAULT_STEER_SETTLE_GRACE_MS;
+        if (graceMs > 0 && this.hasUnconfirmedSteeredSwarm(turn) && !this.closed && !this.suspended) {
+          await this.sleep(graceMs);
+        }
+        if (!this.suspended && turn.steeredSwarmCommandIds && turn.steeredSwarmCommandIds.size > 0) {
+          this.settleSwarmIds(turn, turn.steeredSwarmCommandIds, deferredSteerOutcome, true);
+          for (const cmdId of turn.steeredSwarmCommandIds) {
+            try {
+              this.opts.inflight?.delete(cmdId);
+            } catch {
+              /* best effort */
+            }
+          }
+        }
+      } else {
+        this.retire(turn);
+      }
     } catch (reportErr) {
       // Losing the report is bad; taking the process down with it is worse.
       this.log("goose runner: could not report finished turn", {
