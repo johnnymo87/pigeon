@@ -558,7 +558,7 @@ const remoteLaunchClient = config.workerUrl && config.workerApiKey
 // logged once.
 const launchCapabilityInputs = {
   remoteLaunchFrom: config.remoteLaunchFrom,
-  opencodeClient: Boolean(opencodeClient),
+  gooseLaunch: canLaunchGoose,
   remoteLaunchClient: Boolean(remoteLaunchClient),
   slackAlarmWebhook: Boolean(config.slackAlarmWebhookUrl),
 };
@@ -626,9 +626,22 @@ const launchReceiverDeps: LaunchReceiverDeps | undefined = remoteLaunchClient
         return launchCapableNow() ? config.remoteLaunchFrom : [];
       },
       relaySendEnabled: config.swarmRelaySend,
-      ...(opencodeClient ? { opencodeClient } : {}),
-      resolveOwnerClient: clientForSession,
-      createClients: launchCreateClients,
+      ...(canLaunchGoose && gooseRunners && config.gooseAcpUrl
+        ? {
+            gooseLaunch: {
+              acpUrl: config.gooseAcpUrl,
+              ...(config.gooseAcpToken ? { acpToken: config.gooseAcpToken } : {}),
+              runnerFor: (session) => gooseRunners.get(session),
+              createMintClient: (url, token) =>
+                new GooseAcpClient({
+                  url,
+                  transportFactory: webSocketTransport(token),
+                  log: (m, f) => console.log(`[remote-launch-goose] ${m}`, f ?? ""),
+                }),
+              markRemoteReachable: markGooseRemoteReachable,
+            },
+          }
+        : {}),
       ack: (items) => remoteLaunchClient.ack(items),
       runOcTags: () => resolveRunOcTags(),
       onTagged: (sessionId: string) => tagResolver.refreshNow(sessionId),

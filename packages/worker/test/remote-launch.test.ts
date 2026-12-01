@@ -845,21 +845,33 @@ describe("POST /launch/relay/ack", () => {
     ]);
     expect(ackNoSession.status).toBe(400);
 
-    // launched with gse_ session_id -> 400
-    const ackGseSession = await ack(KEY_B, [
+    // launched with bad_ session_id -> 400
+    const ackBadSession = await ack(KEY_B, [
       {
         kind: "launch",
         from_machine: A,
         launch_id: "launch_rl_0001",
         outcome: "launched",
+        session_id: "bad_rlLaunched01",
+      },
+    ]);
+    expect(ackBadSession.status).toBe(400);
+    expect(await ackBadSession.json()).toMatchObject({
+      error: "invalid",
+      detail: "launched requires a valid ses_ or gse_ session_id",
+    });
+
+    // launched with gse_ session_id -> 200 (Goose receiver)
+    const ackGseSession = await ack(KEY_B, [
+      {
+        kind: "launch",
+        from_machine: A,
+        launch_id: "launch_rl_gse_ok",
+        outcome: "launched",
         session_id: "gse_rlLaunched01",
       },
     ]);
-    expect(ackGseSession.status).toBe(400);
-    expect(await ackGseSession.json()).toMatchObject({
-      error: "invalid",
-      detail: "launched requires a valid ses_ session_id",
-    });
+    expect(ackGseSession.status).toBe(200);
 
     // refused without reason -> 400
     const ackNoReason = await ack(KEY_B, [
@@ -933,21 +945,21 @@ describe("POST /launch/relay/ack", () => {
     ]);
     expect(ackRefusedBadSession.status).toBe(400);
 
-    // kind launch: gse_ session_id on refused outcome -> 400
-    const ackRefusedGseSession = await ack(KEY_B, [
+    // kind launch: bad_ session_id on refused outcome -> 400
+    const ackRefusedBadPrefixSession = await ack(KEY_B, [
       {
         kind: "launch",
         from_machine: A,
         launch_id: "launch_rl_0001",
         outcome: "refused",
         reason: "valid_reason",
-        session_id: "gse_rlRefused01",
+        session_id: "bad_rlRefused01",
       },
     ]);
-    expect(ackRefusedGseSession.status).toBe(400);
-    expect(await ackRefusedGseSession.json()).toMatchObject({
+    expect(ackRefusedBadPrefixSession.status).toBe(400);
+    expect(await ackRefusedBadPrefixSession.json()).toMatchObject({
       error: "invalid",
-      detail: "session_id must be a valid ses_ session id if present",
+      detail: "session_id must be a valid ses_ or gse_ session id if present",
     });
 
     // kind launch: invalid session_id on unconfirmed outcome -> 400

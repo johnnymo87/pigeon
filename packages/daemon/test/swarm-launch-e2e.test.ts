@@ -18,7 +18,6 @@ import { RemoteLaunchClient } from "../src/worker/remote-launch-client";
 import { RemoteLaunchRequester } from "../src/swarm/remote-launch-requester";
 import { type LaunchReceiverDeps } from "../src/swarm/remote-launch-receiver";
 import { handleLaunchItems } from "../src/swarm/remote-launch-poll";
-import type { OpencodeClient } from "../src/opencode-client";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const WORKER_SRC = resolve(here, "../../worker/src");
@@ -84,8 +83,10 @@ interface World {
   cloudLaunchClient: RemoteLaunchClient;
   devPoller: Poller;
   cloudPoller: Poller;
-  createSession: ReturnType<typeof vi.fn>;
-  sendPrompt: ReturnType<typeof vi.fn>;
+  newSession: ReturnType<typeof vi.fn>;
+  deliver: ReturnType<typeof vi.fn>;
+  setConfigOption: ReturnType<typeof vi.fn>;
+  nextPigeonId: string;
   dropNextCloudAck: boolean;
   advanceTime: (ms: number) => void;
   currentTime: () => number;
@@ -155,16 +156,26 @@ async function world(): Promise<World> {
     fetchFn,
   });
 
-  const createSession = vi.fn(async (dir: string) => ({
-    id: `ses_e2eLaunched_${Math.random().toString(36).slice(2, 8)}`,
-    directory: dir,
-  }));
-  const sendPrompt = vi.fn(async () => {});
-  const fakeOpencodeClient = {
-    createSession,
-    sendPrompt,
-    healthCheck: async () => ({ ok: true }),
-  } as unknown as OpencodeClient;
+  let nextPigeonId = "gse_e2eLaunched01";
+  const newSession = vi.fn(async (_dir: string) => "20261130_1");
+  const deliver = vi.fn(async () => ({ ok: true }));
+  const setConfigOption = vi.fn(async () => {});
+
+  const makeGooseLaunch = () => ({
+    acpUrl: "ws://127.0.0.1:4280/acp",
+    acpToken: "test-token",
+    reachability: async () => ({ kind: "ok" as const }),
+    resolveDefaultModel: async () => null,
+    createMintClient: () => ({
+      connect: async () => {},
+      newSession,
+      setConfigOption,
+      listModels: async () => null,
+      close: () => {},
+    }),
+    runnerFor: () => ({ deliver }),
+    mintPigeonId: () => nextPigeonId,
+  });
 
   const quiet = () => {};
 
@@ -182,7 +193,7 @@ async function world(): Promise<World> {
     selfMachineId: "cloudbox",
     launchFrom: ["devbox"],
     relaySendEnabled: true,
-    opencodeClient: fakeOpencodeClient,
+    gooseLaunch: makeGooseLaunch(),
     ack: async (items) => {
       if (w?.dropNextCloudAck) {
         w.dropNextCloudAck = false;
@@ -201,7 +212,7 @@ async function world(): Promise<World> {
     selfMachineId: "devbox",
     launchFrom: [],
     relaySendEnabled: true,
-    opencodeClient: fakeOpencodeClient,
+    gooseLaunch: makeGooseLaunch(),
     ack: async (items) => devLaunchClient.ack(items),
     statDirectory: (dir: string) => dir !== "/nonexistent",
     spawn: () => ({ unref: () => {} } as any),
@@ -264,8 +275,11 @@ async function world(): Promise<World> {
     cloudLaunchClient,
     devPoller,
     cloudPoller,
-    createSession,
-    sendPrompt,
+    newSession,
+    deliver,
+    setConfigOption,
+    get nextPigeonId() { return nextPigeonId; },
+    set nextPigeonId(v: string) { nextPigeonId = v; },
     dropNextCloudAck: false,
     advanceTime: (ms: number) => {
       currentNow += ms;
@@ -291,7 +305,8 @@ describe("remote launch end to end", () => {
     await tick(w.devPoller);
     await tick(w.cloudPoller);
 
-    w.createSession.mockResolvedValueOnce({ id: "ses_e2eLaunched01", directory: "/projects/foo" });
+    w.nextPigeonId = "gse_e2eLaunched01";
+    w.newSession.mockResolvedValueOnce("20261130_1");
 
     const reqResult = await w.requesterA.handleRequest({
       launch_id: "rl_e2e_1",
@@ -305,13 +320,12 @@ describe("remote launch end to end", () => {
 
     // B polls and runs launch
     await tick(w.cloudPoller);
-    expect(w.createSession).toHaveBeenCalledTimes(1);
-    expect(w.sendPrompt).toHaveBeenCalledTimes(1);
-    expect(w.sendPrompt).toHaveBeenCalledWith(
-      "ses_e2eLaunched01",
-      "/projects/foo",
+    expect(w.newSession).toHaveBeenCalledTimes(1);
+    expect(w.setConfigOption).toHaveBeenCalledWith("20261130_1", "thinking_effort", "medium");
+    expect(w.deliver).toHaveBeenCalledTimes(1);
+    expect(w.deliver).toHaveBeenCalledWith(
+      "rl:devbox:rl_e2e_1",
       expect.stringContaining(`[Remote launch requested by ${SENDER} on devbox`),
-      expect.any(Object),
     );
 
     // A polls and receives result
@@ -321,19 +335,20 @@ describe("remote launch end to end", () => {
     expect(results[0]!.kind).toBe("launch.result");
     expect(results[0]!.payload).toContain("REMOTE LAUNCH STARTED");
     expect(results[0]!.payload).toContain("launch rl_e2e_1");
-    expect(results[0]!.payload).toContain("session ses_e2eLaunched01 on cloudbox");
+    expect(results[0]!.payload).toContain("session gse_e2eLaunched01 on cloudbox");
 
     // Second poll on A does not duplicate the result
     await tick(w.devPoller);
     expect(resultsInA(w)).toHaveLength(1);
   });
 
-  it("2. Lost ack: B processes, ack dropped; lease lapses; re-handout → no second createSession; ack lands; A gets exactly one result", async () => {
+  it("2. Lost ack: B processes, ack dropped; lease lapses; re-handout → no second newSession; ack lands; A gets exactly one result", async () => {
     const w = await world();
     await tick(w.devPoller);
     await tick(w.cloudPoller);
 
-    w.createSession.mockResolvedValueOnce({ id: "ses_e2eLaunched02", directory: "/projects/foo" });
+    w.nextPigeonId = "gse_e2eLaunched02";
+    w.newSession.mockResolvedValueOnce("20261130_2");
 
     const reqResult = await w.requesterA.handleRequest({
       launch_id: "rl_e2e_2",
@@ -347,21 +362,21 @@ describe("remote launch end to end", () => {
     // B's first poll processes the launch, but ack drops
     w.dropNextCloudAck = true;
     await tick(w.cloudPoller);
-    expect(w.createSession).toHaveBeenCalledTimes(1);
+    expect(w.newSession).toHaveBeenCalledTimes(1);
 
     // Lease on worker expires after 60s
     w.advanceTime(65_000);
 
     // B polls again — launch is re-handed out by worker
     await tick(w.cloudPoller);
-    // B sees existing settled row and does NOT call createSession again
-    expect(w.createSession).toHaveBeenCalledTimes(1);
+    // B sees existing settled row and does NOT call newSession again
+    expect(w.newSession).toHaveBeenCalledTimes(1);
 
     // A polls and receives the single result
     await tick(w.devPoller);
     const results = resultsInA(w);
     expect(results).toHaveLength(1);
-    expect(results[0]!.payload).toContain("session ses_e2eLaunched02 on cloudbox");
+    expect(results[0]!.payload).toContain("session gse_e2eLaunched02 on cloudbox");
   });
 
   it("3. B never polls: A's polls past 15 min → A gets never_collected", async () => {
@@ -406,7 +421,7 @@ describe("remote launch end to end", () => {
 
     // B polls and detects directory does not exist
     await tick(w.cloudPoller);
-    expect(w.createSession).not.toHaveBeenCalled();
+    expect(w.newSession).not.toHaveBeenCalled();
 
     // A polls and receives refusal result
     await tick(w.devPoller);

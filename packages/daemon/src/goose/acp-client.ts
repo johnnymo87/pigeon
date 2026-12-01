@@ -1263,6 +1263,45 @@ export class GooseAcpClient {
     }
   }
 
+  async setConfigOption(sessionId: string, configId: string, value: string): Promise<void> {
+    const res = await this.call(
+      "session/set_config_option",
+      { sessionId, configId, value },
+      { sessionId, isTurn: false },
+    );
+    if (res.error) {
+      throw new GooseProtocolError(res.error.code, res.error.message, res.error.data);
+    }
+  }
+
+  async listModels(
+    sessionId: string,
+  ): Promise<{ provider: string | null; models: Array<{ id: string; provider?: string }> } | null> {
+    const res = await this.call(
+      "_honk/model/list",
+      { sessionId, allProviders: true },
+      { sessionId, isTurn: false },
+    );
+    if (res.error) {
+      if (res.error.code === -32601) return null;
+      throw new GooseProtocolError(res.error.code, res.error.message, res.error.data);
+    }
+    const result = res.result as Record<string, unknown> | undefined;
+    const provider = typeof result?.provider === "string" ? result.provider : null;
+    const rawModels = Array.isArray(result?.models) ? result.models : [];
+    const models: Array<{ id: string; provider?: string }> = [];
+    for (const m of rawModels) {
+      if (m && typeof m === "object" && typeof (m as Record<string, unknown>).id === "string") {
+        const entry = m as Record<string, unknown>;
+        models.push({
+          id: entry.id as string,
+          ...(typeof entry.provider === "string" ? { provider: entry.provider } : {}),
+        });
+      }
+    }
+    return { provider, models };
+  }
+
   async quote(req: QuoteRequest, opts?: { timeoutMs?: number }): Promise<QuoteResult> {
     const params: Record<string, unknown> = {
       sessionId: req.sessionId,
@@ -1769,6 +1808,12 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  * Human decision (2026-11-24, Jonathan, pigeon-14uk): _honk/quote, sent only to
  * honkd, reads the session's own transcript and makes one tool-less model call
  * (honkd _honk/oneshot); it executes nothing.
+ *
+ * Human decision (2026-11-30, Jonathan, workstation-i0hi.3): port swarm_launch
+ * receiver to goose the way honk launch does (model-switch + thinking_effort
+ * medium). `session/set_config_option` sets provider/model/thinking_effort and
+ * `_honk/model/list` reads honkd's configured model catalog; neither executes
+ * any tool.
  */
 export const ALLOWED_ACP_METHODS = [
   "initialize",
@@ -1779,4 +1824,6 @@ export const ALLOWED_ACP_METHODS = [
   "_goose/unstable/session/rename",
   "session/load",
   "_honk/quote",
+  "session/set_config_option",
+  "_honk/model/list",
 ] as const;

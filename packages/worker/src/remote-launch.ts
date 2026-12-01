@@ -22,7 +22,7 @@ import {
   sha256Hex,
   MACHINE_ID_PATTERN,
 } from "./credentials";
-import { SENDER_ID, RELAY_SENDER_ID, isMissingTable, relayReachability, readJson, parseRelayHeader } from "./relay";
+import { RELAY_SENDER_ID, isMissingTable, relayReachability, readJson, parseRelayHeader } from "./relay";
 import { isValidTag } from "./tag-command";
 import { MACHINE_ONLINE_MS } from "./machine-liveness";
 
@@ -997,8 +997,8 @@ export async function handleLaunchRelayAck(
         return bad("outcome must be launched, refused, or unconfirmed");
       }
       if (o.outcome === "launched") {
-        if (typeof o.session_id !== "string" || !SENDER_ID.test(o.session_id)) {
-          return bad("launched requires a valid ses_ session_id");
+        if (typeof o.session_id !== "string" || !RELAY_SENDER_ID.test(o.session_id)) {
+          return bad("launched requires a valid ses_ or gse_ session_id");
         }
       } else if (o.outcome === "refused") {
         if (typeof o.reason !== "string" || !REASON.test(o.reason)) {
@@ -1008,9 +1008,9 @@ export async function handleLaunchRelayAck(
       if (
         o.session_id !== undefined &&
         o.session_id !== null &&
-        (typeof o.session_id !== "string" || !SENDER_ID.test(o.session_id))
+        (typeof o.session_id !== "string" || !RELAY_SENDER_ID.test(o.session_id))
       ) {
-        return bad("session_id must be a valid ses_ session id if present");
+        return bad("session_id must be a valid ses_ or gse_ session id if present");
       }
       if (
         o.reason !== undefined &&

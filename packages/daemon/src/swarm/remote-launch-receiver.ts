@@ -1,8 +1,11 @@
 /**
- * Receiving side of remote launches (pigeon-k0qn.17).
+ * Receiving side of remote launches (pigeon-k0qn.17, ported to Goose in workstation-i0hi.3).
  *
- * An agent on machine A asks the worker to start a fresh opencode session on machine B.
- * B's daemon gets `launch` items in its poll response and runs them.
+ * An agent on machine A asks the worker to start a fresh Goose session on machine B.
+ * B's daemon gets `launch` items in its poll response and runs them through honkd/goose,
+ * mirroring `honk launch` (model-switch default-model-cmd hook, thinking_effort=medium,
+ * session-tags on `goose:<native>`, remote-reachable registration, and reporting back
+ * pigeon's `gse_` id).
  *
  * Wire contract:
  * launch item: `{ item: "launch"; from_machine: string; launch_id: string; from: string; directory: string; prompt: string; tag: string | null; expires_at: number }`
@@ -13,22 +16,36 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { ChildProcess } from "node:child_process";
 import type { StorageDb } from "../storage/database";
-import type { OpencodeClient } from "../opencode-client";
+import type { SessionRecord } from "../storage/types";
 import type { OcTagsRunner } from "../worker/oc-tags";
 import {
   expandShorthand,
   resolveHome,
-  startSession,
   autoAttach,
   applyTag,
 } from "../worker/launch-ingest";
 import { isValidTag, truncate } from "../worker/tag-ingest";
+import { classifyReachability } from "../goose/preflight";
+import { registerGooseSession } from "../goose/register-session";
+import type { GooseLaunchRunner, GooseMintClient } from "../goose/launch-ingest";
+import {
+  resolveDefaultModelCmdPath,
+  runDefaultModelCmd,
+  resolveModelTarget,
+  type ModelListResult,
+} from "../goose/default-model";
 
 export const MACHINE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export const LAUNCH_ID_RE = /^[^:\s]{1,128}$/;
-export const SESSION_ID_RE = /^ses_[A-Za-z0-9_-]{8,128}$/;
+export const SESSION_ID_RE = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 export const REQUESTER_ID = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 export const REASON_RE = /^[a-z0-9_]{1,64}$/;
+
+const DEFAULT_EFFORT = "medium";
+const DEFAULT_CONNECT_MS = 10_000;
+const DEFAULT_CREATE_MS = 20_000;
+const DEFAULT_CONFIG_MS = 10_000;
+const DEFAULT_PROMPT_MS = 20_000;
 
 export interface LaunchAckItem {
   kind: "launch";
@@ -39,15 +56,41 @@ export interface LaunchAckItem {
   reason?: string;
 }
 
+export interface GooseRemoteLaunchMintClient extends GooseMintClient {
+  setConfigOption?(sessionId: string, configId: string, value: string): Promise<void>;
+  listModels?(sessionId: string): Promise<ModelListResult | null>;
+}
+
+export interface GooseRemoteLaunchDeps {
+  acpUrl: string;
+  acpToken?: string;
+  runnerFor: (session: SessionRecord) => GooseLaunchRunner;
+  createMintClient: (url: string, token: string) => GooseRemoteLaunchMintClient;
+  /** Marks the newly created gse_ session remote-reachable (pullSources + worker register). */
+  markRemoteReachable?: (sessionId: string, options: { grant: boolean }) => Promise<unknown>;
+  /** Preflight reachability probe; defaults to classifyReachability. */
+  reachability?: typeof classifyReachability;
+  /** Default-model hook resolver; defaults to $HONK_DEFAULT_MODEL_CMD / ~/.config/honk/default-model-cmd. */
+  resolveDefaultModel?: (tag: string | null) => Promise<string | null>;
+  /** Thinking effort to apply on new sessions (default "medium"). */
+  effort?: string;
+  /** Injected for tests to pin the minted gse_ id. */
+  mintPigeonId?: () => string;
+  /** Per-step timeouts (ms). */
+  budgets?: {
+    connectMs?: number;
+    createMs?: number;
+    configMs?: number;
+    promptMs?: number;
+  };
+}
+
 export interface LaunchReceiverDeps {
   storage: StorageDb;
   selfMachineId: string;
   launchFrom: readonly string[];          // config.remoteLaunchFrom
   relaySendEnabled: boolean;              // config.swarmRelaySend (design §9.3)
-  opencodeClient?: OpencodeClient;
-  resolveOwnerClient?: (id: string, opts?: { avoidEndpoints?: string[] }) => OpencodeClient | undefined;
-  /** Healthy pool serves to create on, with failover (launch-ingest LaunchStartInput.createClients). */
-  createClients?: () => OpencodeClient[];
+  gooseLaunch?: GooseRemoteLaunchDeps;
   ack: (items: LaunchAckItem[]) => Promise<boolean>;
   runOcTags?: () => OcTagsRunner | null;  // resolved per launch
   onTagged?: (sessionId: string) => void;
@@ -64,12 +107,42 @@ export interface LaunchReceiverDeps {
   log?: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
+class StepTimeoutError extends Error {
+  constructor(what: string, ms: number) {
+    super(`goose ${what} did not answer within ${ms}ms`);
+    this.name = "StepTimeoutError";
+  }
+}
+
+async function withStepDeadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new StepTimeoutError(what, ms)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function defaultStatDirectory(p: string): boolean {
   try {
     return statSync(p).isDirectory();
   } catch {
     return false;
   }
+}
+
+async function defaultResolveModel(
+  tag: string | null,
+  log: (msg: string, fields?: Record<string, unknown>) => void,
+): Promise<string | null> {
+  const cmdPath = resolveDefaultModelCmdPath();
+  if (!cmdPath) return null;
+  return runDefaultModelCmd(cmdPath, tag, { log });
 }
 
 export function isValidLaunchAckItem(item: LaunchAckItem): boolean {
@@ -154,21 +227,23 @@ function runStep10(
   launchId: string,
   from: string,
   sid: string,
+  backendSessionId: string,
   dir: string,
   prompt: string,
   tag: string | null | undefined,
   unconfirmed: boolean,
 ): void {
+  const gooseKey = `goose:${backendSessionId}`;
   void (async () => {
     try {
-      autoAttach(sid, deps.spawn);
+      autoAttach(gooseKey, deps.spawn);
     } catch (err) {
       deps.log?.("autoAttach threw in background", { err: String(err) });
     }
 
     try {
       const suffix = unconfirmed ? " (prompt may not have arrived)" : "";
-      const text = `🚀 Remote launch from ${fromMachine} (${from}): session ${sid} in ${dir}${suffix}\n${truncate(prompt, 300)}`;
+      const text = `🚀 Remote launch from ${fromMachine} (${from}): session ${sid} (${gooseKey}) in ${dir}${suffix}\n${truncate(prompt, 300)}`;
       deps.storage.alerts.enqueue({
         source: "remote-launch",
         refMsgId: `rl:${fromMachine}:${launchId}`,
@@ -183,7 +258,9 @@ function runStep10(
     if (tag) {
       try {
         const runner = deps.runOcTags ? deps.runOcTags() : null;
-        await applyTag(tag, sid, runner, "", deps.onTagged);
+        // session-tags keys goose sessions by `goose:<native id>`; onTagged
+        // refreshes pigeon's footer cache, which is keyed by pigeon's gse_ id.
+        await applyTag(tag, gooseKey, runner, "", () => deps.onTagged?.(sid));
       } catch (err) {
         deps.log?.("applyTag threw in background", { err: String(err) });
       }
@@ -191,6 +268,90 @@ function runStep10(
   })().catch((err) => {
     deps.log?.("background launch side effects failed", { err: String(err) });
   });
+}
+
+async function applyHookModelAndEffort(
+  client: GooseRemoteLaunchMintClient,
+  backendSessionId: string,
+  hookModel: string | null,
+  effort: string,
+  configMs: number,
+  log: (msg: string, fields?: Record<string, unknown>) => void,
+): Promise<void> {
+  if (!client.setConfigOption) return;
+
+  if (hookModel) {
+    let modelList: ModelListResult | null = null;
+    if (client.listModels) {
+      try {
+        modelList = await withStepDeadline(
+          client.listModels(backendSessionId),
+          configMs,
+          "_honk/model/list",
+        );
+      } catch (err) {
+        log("could not verify default-model-cmd model against honkd; continuing", {
+          model: hookModel,
+          err: String(err),
+        });
+      }
+    }
+
+    const target = resolveModelTarget(hookModel, modelList);
+    if (!target.ok) {
+      log("default-model-cmd model skipped; using server default", {
+        model: hookModel,
+        reason: target.reason,
+      });
+    } else {
+      let providerOk = true;
+      if (target.provider) {
+        try {
+          await withStepDeadline(
+            client.setConfigOption(backendSessionId, "provider", target.provider),
+            configMs,
+            "set_config_option(provider)",
+          );
+        } catch (err) {
+          log("switching provider for default-model-cmd failed; using server default", {
+            provider: target.provider,
+            model: hookModel,
+            err: String(err),
+          });
+          providerOk = false;
+        }
+      }
+      if (providerOk) {
+        try {
+          await withStepDeadline(
+            client.setConfigOption(backendSessionId, "model", target.model),
+            configMs,
+            "set_config_option(model)",
+          );
+        } catch (err) {
+          log("setting default-model-cmd model failed; using server default", {
+            model: target.model,
+            err: String(err),
+          });
+        }
+      }
+    }
+  }
+
+  if (effort) {
+    try {
+      await withStepDeadline(
+        client.setConfigOption(backendSessionId, "thinking_effort", effort),
+        configMs,
+        "set_config_option(thinking_effort)",
+      );
+    } catch (err) {
+      log("setting thinking_effort failed; continuing with serve default", {
+        effort,
+        err: String(err),
+      });
+    }
+  }
 }
 
 async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Promise<void> {
@@ -305,9 +466,9 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
     return;
   }
 
-  // 6. no opencodeClient -> refused serve_unavailable.
-  if (!deps.opencodeClient) {
-    log("opencodeClient not provided, refusing serve_unavailable", { fromMachine, launchId });
+  // 6. no gooseLaunch -> refused serve_unavailable.
+  if (!deps.gooseLaunch) {
+    log("gooseLaunch not configured, refusing serve_unavailable", { fromMachine, launchId });
     await recordRefusalAndAck(deps, fromMachine, launchId, fromSession, "serve_unavailable", now);
     return;
   }
@@ -372,41 +533,26 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
     return;
   }
 
-  // 8. startSession
-  const framedPrompt = `[Remote launch requested by ${from} on ${fromMachine}; report back with swarm_send to ${from}.]\n\n${prompt}`;
+  // 8. Mint and start the Goose session.
+  const goose = deps.gooseLaunch;
+  const token = goose.acpToken ?? "";
+  const connectMs = goose.budgets?.connectMs ?? DEFAULT_CONNECT_MS;
+  const createMs = goose.budgets?.createMs ?? DEFAULT_CREATE_MS;
+  const configMs = goose.budgets?.configMs ?? DEFAULT_CONFIG_MS;
+  const promptMs = goose.budgets?.promptMs ?? DEFAULT_PROMPT_MS;
+  const effort = goose.effort ?? DEFAULT_EFFORT;
 
-  const outcome = await startSession({
-    directory: resolvedDir,
-    prompt: framedPrompt,
-    opencodeClient: deps.opencodeClient,
-    resolveOwnerClient: deps.resolveOwnerClient,
-    ...(deps.createClients ? { createClients: deps.createClients } : {}),
-    budgets: { healthMs: 5000, createMs: 20000, promptMs: 20000 },
-    onCreated: (sessionId: string) => {
-      deps.storage.remoteLaunch.inbound.markCreated(fromMachine, launchId, sessionId, (deps.nowFn ?? Date.now)());
-    },
-  });
-
-  // Re-sample clock after startSession returns (review fix 1)
-  const postStartNow = (deps.nowFn ?? Date.now)();
-
-  // 9. settle and ack
-  if (outcome.outcome === "launched") {
-    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "launched", outcome.sessionId, null, postStartNow);
-    await sendAck(
-      deps,
-      {
-        kind: "launch",
-        from_machine: fromMachine,
-        launch_id: launchId,
-        outcome: "launched",
-        session_id: outcome.sessionId,
-      },
-      postStartNow,
-    );
-    runStep10(deps, fromMachine, launchId, from, outcome.sessionId, resolvedDir, prompt, tag, false);
-  } else if (outcome.outcome === "refused") {
-    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "refused", null, outcome.reason, postStartNow);
+  // 8a. Preflight reachability before creating anything.
+  const probe = goose.reachability ?? classifyReachability;
+  const reach = await probe(goose.acpUrl, token);
+  if (reach.kind !== "ok") {
+    const postProbeNow = (deps.nowFn ?? Date.now)();
+    log("goose preflight failed, refusing serve_unavailable", {
+      fromMachine,
+      launchId,
+      reachKind: reach.kind,
+    });
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "refused", null, "serve_unavailable", postProbeNow);
     await sendAck(
       deps,
       {
@@ -414,13 +560,110 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
         from_machine: fromMachine,
         launch_id: launchId,
         outcome: "refused",
-        reason: outcome.reason,
+        reason: "serve_unavailable",
       },
-      postStartNow,
+      postProbeNow,
     );
-  } else {
-    // outcome.outcome === "unconfirmed"
-    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "unconfirmed", outcome.sessionId, null, postStartNow);
+    return;
+  }
+
+  // 8b. Resolve default model via model-switch hook (fail-open).
+  const hookModel = goose.resolveDefaultModel
+    ? await goose.resolveDefaultModel(tag).catch((err) => {
+        log("resolveDefaultModel threw; using server default", { err: String(err) });
+        return null;
+      })
+    : await defaultResolveModel(tag, log);
+
+  // 8c. Connect + session/new + apply hook model & thinking_effort=medium.
+  const client = goose.createMintClient(goose.acpUrl, token);
+  let backendSessionId: string;
+  try {
+    await withStepDeadline(client.connect(), connectMs, "connect");
+  } catch (err) {
+    try { client.close(); } catch { /* ignore */ }
+    const postNow = (deps.nowFn ?? Date.now)();
+    log("goose connect failed, refusing serve_unavailable", { fromMachine, launchId, err: String(err) });
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "refused", null, "serve_unavailable", postNow);
+    await sendAck(
+      deps,
+      {
+        kind: "launch",
+        from_machine: fromMachine,
+        launch_id: launchId,
+        outcome: "refused",
+        reason: "serve_unavailable",
+      },
+      postNow,
+    );
+    return;
+  }
+
+  try {
+    backendSessionId = await withStepDeadline(client.newSession(resolvedDir), createMs, "session/new");
+  } catch (err) {
+    try { client.close(); } catch { /* ignore */ }
+    const postNow = (deps.nowFn ?? Date.now)();
+    if (err instanceof StepTimeoutError) {
+      // session/new timed out: goose may have committed a session, so report unconfirmed.
+      log("goose session/new timed out, reporting unconfirmed", { fromMachine, launchId, err: String(err) });
+      deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "unconfirmed", null, null, postNow);
+      await sendAck(
+        deps,
+        {
+          kind: "launch",
+          from_machine: fromMachine,
+          launch_id: launchId,
+          outcome: "unconfirmed",
+        },
+        postNow,
+      );
+    } else {
+      log("goose session/new failed, refusing serve_unavailable", { fromMachine, launchId, err: String(err) });
+      deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "refused", null, "serve_unavailable", postNow);
+      await sendAck(
+        deps,
+        {
+          kind: "launch",
+          from_machine: fromMachine,
+          launch_id: launchId,
+          outcome: "refused",
+          reason: "serve_unavailable",
+        },
+        postNow,
+      );
+    }
+    return;
+  }
+
+  try {
+    await applyHookModelAndEffort(client, backendSessionId, hookModel, effort, configMs, log);
+  } finally {
+    try { client.close(); } catch { /* ignore */ }
+  }
+
+  // 8d. Register the Goose session in pigeon storage to mint its gse_ id.
+  const regNow = (deps.nowFn ?? Date.now)();
+  const registered = registerGooseSession(
+    deps.storage.sessions,
+    {
+      machineId: deps.selfMachineId,
+      backendSessionId,
+      endpoint: goose.acpUrl,
+      cwd: resolvedDir,
+      authToken: goose.acpToken ?? null,
+    },
+    regNow,
+    goose.mintPigeonId,
+  );
+  if (!registered.ok) {
+    log("registerGooseSession conflict after mint", {
+      fromMachine,
+      launchId,
+      backendSessionId,
+      conflict: registered.conflict,
+    });
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "unconfirmed", null, null, regNow);
     await sendAck(
       deps,
       {
@@ -428,13 +671,103 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
         from_machine: fromMachine,
         launch_id: launchId,
         outcome: "unconfirmed",
-        ...(outcome.sessionId ? { session_id: outcome.sessionId } : {}),
+      },
+      regNow,
+    );
+    return;
+  }
+
+  const sessionId = registered.sessionId;
+  deps.storage.remoteLaunch.inbound.markCreated(fromMachine, launchId, sessionId, regNow);
+
+  const session = deps.storage.sessions.get(sessionId);
+  if (!session) {
+    log("registered session vanished before prompt delivery", { fromMachine, launchId, sessionId });
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "unconfirmed", sessionId, null, regNow);
+    await sendAck(
+      deps,
+      {
+        kind: "launch",
+        from_machine: fromMachine,
+        launch_id: launchId,
+        outcome: "unconfirmed",
+        session_id: sessionId,
+      },
+      regNow,
+    );
+    return;
+  }
+
+  // 8e. Mark the launched session remote-reachable (grants swarm + swarm-remote
+  // pullSources and registers with the worker so turn notifications and return
+  // swarm_send messages route to it). Non-throwing.
+  try {
+    await goose.markRemoteReachable?.(sessionId, { grant: true });
+  } catch (err) {
+    log("markRemoteReachable threw for launched session; continuing", { sessionId, err: String(err) });
+  }
+
+  // 8f. Deliver the framed prompt through the session runner.
+  const framedPrompt = `[Remote launch requested by ${from} on ${fromMachine}; report back with swarm_send to ${from}.]\n\n${prompt}`;
+  const commandId = `rl:${fromMachine}:${launchId}`;
+
+  let delivered = false;
+  try {
+    const res = await withStepDeadline(
+      goose.runnerFor(session).deliver(commandId, framedPrompt),
+      promptMs,
+      "deliver",
+    );
+    if (res && typeof res === "object" && "ok" in res && (res as { ok?: unknown }).ok === false) {
+      log("runner declined remote-launch prompt", {
+        fromMachine,
+        launchId,
+        sessionId,
+        error: (res as { error?: unknown }).error,
+      });
+    } else {
+      delivered = true;
+    }
+  } catch (err) {
+    log("runner.deliver failed for remote launch", {
+      fromMachine,
+      launchId,
+      sessionId,
+      err: String(err),
+    });
+  }
+
+  const postStartNow = (deps.nowFn ?? Date.now)();
+
+  // 9. Settle and ack.
+  if (delivered) {
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "launched", sessionId, null, postStartNow);
+    await sendAck(
+      deps,
+      {
+        kind: "launch",
+        from_machine: fromMachine,
+        launch_id: launchId,
+        outcome: "launched",
+        session_id: sessionId,
       },
       postStartNow,
     );
-    if (outcome.sessionId) {
-      runStep10(deps, fromMachine, launchId, from, outcome.sessionId, resolvedDir, prompt, tag, true);
-    }
+    runStep10(deps, fromMachine, launchId, from, sessionId, backendSessionId, resolvedDir, prompt, tag, false);
+  } else {
+    deps.storage.remoteLaunch.inbound.settle(fromMachine, launchId, "unconfirmed", sessionId, null, postStartNow);
+    await sendAck(
+      deps,
+      {
+        kind: "launch",
+        from_machine: fromMachine,
+        launch_id: launchId,
+        outcome: "unconfirmed",
+        session_id: sessionId,
+      },
+      postStartNow,
+    );
+    runStep10(deps, fromMachine, launchId, from, sessionId, backendSessionId, resolvedDir, prompt, tag, true);
   }
 }
 

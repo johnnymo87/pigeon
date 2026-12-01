@@ -1471,6 +1471,8 @@ describe("GooseAcpClient", () => {
         "_goose/unstable/session/rename",
         "session/load",
         "_honk/quote",
+        "session/set_config_option",
+        "_honk/model/list",
       ]);
     });
 
