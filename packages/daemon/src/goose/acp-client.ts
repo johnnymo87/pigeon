@@ -1252,6 +1252,33 @@ export class GooseAcpClient {
     this.notify("session/cancel", { sessionId });
   }
 
+  /**
+   * Switches a session's model, the same `session/set_config_option` call
+   * `honk launch --model` and honk chat's `/model` make. Not a turn: callers
+   * bound it with their own deadline, as for every non-turn call here.
+   */
+  async setModel(sessionId: string, model: string): Promise<void> {
+    const res = await this.call(
+      "session/set_config_option",
+      { sessionId, configId: "model", value: model },
+      { sessionId, isTurn: false },
+    );
+    if (res.error) {
+      throw new GooseProtocolError(res.error.code, res.error.message, res.error.data);
+    }
+    // goose answers with the session's resulting configOptions. Where it does,
+    // check the model actually took (the same check stall-watch's model switch
+    // makes) rather than trusting an OK that applied nothing. A response with
+    // no model option says nothing either way and is accepted.
+    const options = res.result?.configOptions;
+    const current = Array.isArray(options)
+      ? options.find((o: { id?: unknown }) => o?.id === "model")?.currentValue
+      : undefined;
+    if (typeof current === "string" && current !== model) {
+      throw new GooseProtocolError(-1, `session/set_config_option answered OK but the session's model is ${current}, not ${model}`);
+    }
+  }
+
   async renameSession(sessionId: string, title: string): Promise<void> {
     const res = await this.call(
       "_goose/unstable/session/rename",
@@ -1325,6 +1352,11 @@ export class GooseAcpClient {
     meta: { sessionId?: string; isTurn: boolean } = { isTurn: false },
   ): Promise<JsonRpcResponse> {
     const transport = this.ensureTransport(method);
+    // Narrows the one allowlisted method whose reach depends on its params; see
+    // the 2026-11-30 decision on ALLOWED_ACP_METHODS.
+    if (method === "session/set_config_option" && !ALLOWED_CONFIG_IDS.includes(String(params.configId))) {
+      throw new Error(`goose acp client refused session/set_config_option for configId ${String(params.configId)} (only ${ALLOWED_CONFIG_IDS.join(", ")})`);
+    }
     const id = String(++this.nextId);
     return new Promise<JsonRpcResponse>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, sessionId: meta.sessionId, isTurn: meta.isTurn });
@@ -1769,6 +1801,16 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  * Human decision (2026-11-24, Jonathan, pigeon-14uk): _honk/quote, sent only to
  * honkd, reads the session's own transcript and makes one tool-less model call
  * (honkd _honk/oneshot); it executes nothing.
+ *
+ * Human decision (2026-11-30, Jonathan: "make the model configurable in the
+ * launch"): `session/set_config_option`, for `/launch --model` only, and only
+ * with `configId: "model"` -- `call` refuses any other configId, so pigeon
+ * cannot change a session's mode, effort or any other option through it.
+ * Through honkd a model id that belongs to another provider (codex_lb) does
+ * switch the session's provider too (honk-9qf.15.24), which is the owner's
+ * choice to make. It switches the model of a session pigeon just minted,
+ * before its first prompt, as `honk launch --model` and honk chat's `/model`
+ * do. It executes nothing.
  */
 export const ALLOWED_ACP_METHODS = [
   "initialize",
@@ -1779,4 +1821,8 @@ export const ALLOWED_ACP_METHODS = [
   "_goose/unstable/session/rename",
   "session/load",
   "_honk/quote",
+  "session/set_config_option",
 ] as const;
+
+/** The only `session/set_config_option` configId this client may send. */
+const ALLOWED_CONFIG_IDS: readonly string[] = ["model"];

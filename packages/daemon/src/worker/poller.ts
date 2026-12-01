@@ -258,6 +258,14 @@ export interface LaunchMessage {
    * stays on its `auto:` fallback, as before.
    */
   inheritFromSessionId?: string;
+  /**
+   * The session's starting model, from `/launch --model <model>`, verbatim.
+   * Its spelling depends on the backend (goose: a bare id such as
+   * `gemini-4-neon`; opencode: `provider/model`), which is why it is checked
+   * here and not by the worker. Absent from an ordinary launch and from an OLD
+   * worker: the machine's default model.
+   */
+  model?: string;
   messageThreadId?: number;
 }
 

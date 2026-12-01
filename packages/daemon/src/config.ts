@@ -36,6 +36,13 @@ export interface DaemonConfig {
    * `swarm_launch` requests. Optional: probes PATH and well-known profile dirs.
    */
   honkBin?: string;
+  /**
+   * Explicit path to eng-agent-platform's `model-switch` CLI
+   * (`PIGEON_MODEL_SWITCH_BIN`), used to pin a `/launch --model` goose session
+   * to its model. Optional and probed like ocTagsBin; absent everywhere means
+   * no pin, which is right on a machine with no fleet model switch.
+   */
+  modelSwitchBin?: string;
   watchdogIntervalMs: number;
   verifyAfterMs: number;
   stuckAlertMs: number;
@@ -192,6 +199,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     allowedProviders: allowedProviders.length > 0 ? allowedProviders : undefined,
     ocTagsBin: env.PIGEON_OC_TAGS_BIN?.trim() || undefined,
     honkBin: env.PIGEON_HONK_BIN?.trim() || undefined,
+    modelSwitchBin: env.PIGEON_MODEL_SWITCH_BIN?.trim() || undefined,
     watchdogIntervalMs: numOr(env.WATCHDOG_INTERVAL_MS, DEFAULT_WATCHDOG_INTERVAL_MS),
     verifyAfterMs: numOr(env.VERIFY_AFTER_MS, DEFAULT_VERIFY_AFTER_MS),
     stuckAlertMs: numOr(env.STUCK_ALERT_MS, DEFAULT_STUCK_ALERT_MS),

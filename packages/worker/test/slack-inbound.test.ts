@@ -1694,6 +1694,15 @@ describe("slash commands: queueing and refusals", () => {
     expect(JSON.parse(rows[1]!.metadata_json!)).toEqual({ backend: "goose", inheritFromSessionId: ch.sessionId });
   });
 
+  it("/launch --model carries the model in metadata and names it in the ack", async () => {
+    const box = await mkBox();
+    const alerts = await seedSessionChannel(box);
+    const body = await json(await sendCommand(box, "/launch", `${box.machineId} pigeon --model claude-opus-5-5 --tag prog go`, alerts.channelId));
+    expect(body.text).toContain(", model claude-opus-5-5");
+    const rows = await commandsFor(box.machineId);
+    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ tag: "prog", model: "claude-opus-5-5" });
+  });
+
   it("/launch does not inherit from a channel whose session is on another machine", async () => {
     const box = await mkBox();
     const other = await mkBox();

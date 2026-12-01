@@ -321,6 +321,10 @@ function buildCommandBody(result: Awaited<ReturnType<typeof pollNextCommand>> & 
     // Omitted when absent so an ordinary launch's wire shape is unchanged; an
     // old daemon ignores it and the new session simply stays on auto:.
     if (meta.inheritFromSessionId) body.inheritFromSessionId = meta.inheritFromSessionId;
+    // `/launch --model`. Omitted when absent, like the fields above. An old
+    // daemon ignores it and launches on its default model, which is why
+    // daemons deploy before the worker for this field.
+    if (meta.model) body.model = meta.model;
   } else if (result.commandType === "kill") {
     body.sessionId = result.sessionId;
   } else if (result.commandType === "interrupt") {

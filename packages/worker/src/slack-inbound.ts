@@ -647,7 +647,7 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
     if (launch.kind === "usage") {
       return commandReply(launch.reason ? `${launch.reason}\n\n${LAUNCH_USAGE_TEXT}` : LAUNCH_USAGE_TEXT, false);
     }
-    const { machineId, directory, prompt, tag, backend } = launch;
+    const { machineId, directory, prompt, tag, backend, model } = launch;
     if (!(await isMachineRecent(db, machineId))) return commandReply(`${machineId} is not recently seen.`, false);
     // Tag inheritance from the channel's session.
     let inheritFromSessionId: string | undefined;
@@ -676,10 +676,11 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
       label: null,
       directory,
       metadataJson:
-        tag || backend || inheritFromSessionId
+        tag || backend || model || inheritFromSessionId
           ? JSON.stringify({
               ...(tag ? { tag } : {}),
               ...(backend ? { backend } : {}),
+              ...(model ? { model } : {}),
               ...(inheritFromSessionId ? { inheritFromSessionId } : {}),
             })
           : null,
@@ -690,7 +691,8 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
       : inheritFromSessionId
         ? `, will inherit ${inheritFromSessionId}'s session tag if it has one (a coordinator's program)`
         : "";
-    return commandReply(`Launching on ${machineId} in ${directory}${tagNote}...`, true);
+    const modelNote = model ? `, model ${model}` : "";
+    return commandReply(`Launching on ${machineId} in ${directory}${tagNote}${modelNote}...`, true);
   }
 
   if (parsed.kind === "session") {

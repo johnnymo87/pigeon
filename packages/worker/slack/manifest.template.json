@@ -23,7 +23,7 @@
         "command": "/launch",
         "url": "{{BASE_URL}}/slack/{{MACHINE}}/commands",
         "description": "Start a headless session on a machine",
-        "usage_hint": "<machine> <dir> [--tag <tag>] <prompt>",
+        "usage_hint": "<machine> <dir> [--tag <tag>] [--backend opencode|goose] [--model <id>] <prompt>",
         "should_escape": false
       },
       {

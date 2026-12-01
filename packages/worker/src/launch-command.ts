@@ -1,8 +1,8 @@
 /**
- * Parsing for the /launch command, including the optional `--tag` and
- * `--backend`.
+ * Parsing for the /launch command, including the optional `--tag`,
+ * `--backend` and `--model`.
  *
- * `/launch <machine> <dir> [--tag <tag>] [--backend <backend>] <prompt>`
+ * `/launch <machine> <dir> [--tag <tag>] [--backend <backend>] [--model <model>] <prompt>`
  *
  * The prompt is free text and greedy, which is what makes optional arguments
  * here delicate rather than trivial: any sigil a flag uses is a sigil a real
@@ -34,7 +34,21 @@
 import { isValidTag, looksLikeSessionId } from "./tag-command";
 
 export type LaunchCommand =
-  | { kind: "launch"; machineId: string; directory: string; tag?: string; backend?: string; prompt: string }
+  | {
+      kind: "launch";
+      machineId: string;
+      directory: string;
+      tag?: string;
+      backend?: string;
+      /**
+       * The session's initial model, from `--model`. Passed through verbatim:
+       * which spelling is valid depends on the backend (goose takes a bare id,
+       * opencode `provider/model`), and only the daemon knows which backend an
+       * unnamed launch resolves to on its machine.
+       */
+      model?: string;
+      prompt: string;
+    }
   /**
    * `reason` names the specific thing that was wrong, when there is one worth
    * naming. Usage alone reads as "you mistyped it", which is misleading for a
@@ -46,19 +60,35 @@ export type LaunchCommand =
 export const LAUNCH_USAGE_TEXT = [
   "Usage:",
   "/launch <machine> <dir> <prompt>",
-  "/launch <machine> <dir> [--tag <tag>] [--backend <backend>] <prompt>",
+  "/launch <machine> <dir> [--tag <tag>] [--backend <backend>] [--model <model>] <prompt>",
   "",
   "<dir> may be a bare project name (pigeon), a ~ path, or an absolute path.",
   "--tag records what the session is FOR, for session-tags cost attribution",
   "(opencode and goose alike); it is one word of letters, digits, . _ - : /",
   'that may not start with "auto:".',
-  "--backend picks the agent: opencode (default) or goose.",
+  "--backend picks the agent: opencode or goose. Without it, the machine's",
+  "configured default (goose on devbox and macbook, opencode on cloudbox).",
+  "--model picks the session's starting model instead of the machine's",
+  "default. goose takes a bare id: gemini-4-neon, claude-opus-5-5,",
+  "claude-fable-5-2, gemini-3.8-flash. opencode takes provider/model:",
+  "google-vertex-anthropic/claude-opus-5-5@default. A goose session launched",
+  "with --model claude-opus-5-5 or gemini-4-neon is pinned to it, so the",
+  "fleet model switch does not move it. A typo shows up as the first turn's error.",
   "Flags come after <dir> and before the prompt, in any order.",
   "The prompt itself may not start with a dash.",
 ].join("\n");
 
 const TAG_FLAG = "--tag";
 const BACKEND_FLAG = "--backend";
+const MODEL_FLAG = "--model";
+
+/**
+ * A model id as either backend spells one: `gemini-4-neon`, `claude-opus-5-5`,
+ * `google-vertex-anthropic/claude-opus-5-5@default`. Deliberately loose -- the
+ * daemon validates against what its backend actually offers -- but closed
+ * enough that a stray word of prose is not taken for a model.
+ */
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
 
 /**
  * The closed set of backends, refused HERE rather than at the daemon.
@@ -115,6 +145,7 @@ export function parseLaunchMessage(text: string): LaunchCommand | null {
   let rest = tail;
   let tag: string | undefined;
   let backend: string | undefined;
+  let model: string | undefined;
 
   for (;;) {
     const token = rest.match(/^\S+/)?.[0];
@@ -126,7 +157,7 @@ export function parseLaunchMessage(text: string): LaunchCommand | null {
     // treated as prompt, which covers `-t`, `--tag=fbm`, `--Backend`, and the
     // em dash iOS smart punctuation makes of `--`. A real prompt does not begin
     // with a dash; a typo'd flag does.
-    if (token !== TAG_FLAG && token !== BACKEND_FLAG) return { kind: "usage" };
+    if (token !== TAG_FLAG && token !== BACKEND_FLAG && token !== MODEL_FLAG) return { kind: "usage" };
 
     const after = rest.slice(token.length).match(/^\s+(\S+)(\s+[\s\S]+)?$/);
     // A flag with no value, or with a value but no prompt after it.
@@ -141,6 +172,10 @@ export function parseLaunchMessage(text: string): LaunchCommand | null {
       // half-typed command, not a tag named "ses_...".
       if (!isValidTag(value) || looksLikeSessionId(value)) return { kind: "usage" };
       tag = value;
+    } else if (token === MODEL_FLAG) {
+      if (model !== undefined) return { kind: "usage", reason: `${MODEL_FLAG} was given twice.` };
+      if (!MODEL_RE.test(value)) return { kind: "usage", reason: `"${value}" is not a model id.` };
+      model = value;
     } else {
       if (backend !== undefined) return { kind: "usage", reason: `${BACKEND_FLAG} was given twice.` };
       const normalised = value.toLowerCase();
@@ -164,6 +199,7 @@ export function parseLaunchMessage(text: string): LaunchCommand | null {
     // Omitted rather than defaulted, so a launch that did not ask for a backend
     // serialises exactly as it did before this flag existed.
     ...(backend !== undefined ? { backend } : {}),
+    ...(model !== undefined ? { model } : {}),
     prompt,
   };
 }

@@ -1471,7 +1471,34 @@ describe("GooseAcpClient", () => {
         "_goose/unstable/session/rename",
         "session/load",
         "_honk/quote",
+        "session/set_config_option",
       ]);
+    });
+
+    it("sends session/set_config_option for the model, and refuses any other configId", async () => {
+      const peer = new FakePeer();
+      autoHandshake(peer);
+      const client = makeClient(peer);
+      await client.connect();
+
+      const p = client.setModel("sess-1", "claude-opus-5-5");
+      const sent = peer.lastOf("session/set_config_option")!;
+      expect(sent.params).toEqual({ sessionId: "sess-1", configId: "model", value: "claude-opus-5-5" });
+      peer.reply(sent.id, { configOptions: [{ id: "model", currentValue: "claude-opus-5-5" }] });
+      await expect(p).resolves.toBeUndefined();
+
+      const q = client.setModel("sess-1", "gemini-4-neon");
+      peer.reply(peer.lastOf("session/set_config_option")!.id, { configOptions: [{ id: "model", currentValue: "claude-opus-5-5" }] });
+      await expect(q).rejects.toThrow(/model is claude-opus-5-5, not gemini-4-neon/);
+
+      const callPrivate = (client as unknown as {
+        call: (m: string, p: unknown) => Promise<unknown>;
+      }).call.bind(client);
+      const before = peer.sent.length;
+      expect(() => callPrivate("session/set_config_option", { sessionId: "sess-1", configId: "provider", value: "x" })).toThrow(
+        /only model/,
+      );
+      expect(peer.sent.length).toBe(before);
     });
 
     it("has no method that looks like tool execution", () => {

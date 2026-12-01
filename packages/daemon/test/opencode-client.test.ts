@@ -125,6 +125,16 @@ describe("OpencodeClient", () => {
       );
     });
 
+    it("sends a provider/model split at the first slash when given a model", async () => {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
+      const client = new OpencodeClient({ baseUrl: "http://localhost:4320", fetchFn: fetchMock as unknown as typeof fetch });
+
+      await client.sendPrompt("sess-abc", "/p", "Hi", { model: "google-vertex-anthropic/claude-opus-5-5@default" });
+
+      const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
+      expect(body.model).toEqual({ providerID: "google-vertex-anthropic", modelID: "claude-opus-5-5@default" });
+    });
+
     it("throws when response is non-OK", async () => {
       fetchMock.mockResolvedValueOnce(new Response(null, { status: 500, statusText: "Internal Server Error" }));
 
