@@ -4,6 +4,7 @@ import { pollNextCommand, ackCommand, touchMachine } from "./d1-ops";
 import { transportForChat } from "./chat";
 import { handOutRelayItems, SWARM_RELAY_HEADER, type HandOutItem } from "./relay";
 import { handOutLaunchItems, type LaunchHandOut } from "./remote-launch";
+import { handOutTurnEvents, type TurnEventHandOut } from "./remote-turns";
 
 /**
  * The capability header a daemon sends to say what it can launch. Spelled
@@ -134,7 +135,13 @@ export async function handlePollNext(
     principal.kind === "machine"
       ? await handOutLaunchItems(db, machineId, relayHeader)
       : [];
-  if (swarm.length === 0 && launches.length === 0) return nextCommand(db, env, request, machineId);
+  const turnEvents: TurnEventHandOut[] =
+    principal.kind === "machine"
+      ? await handOutTurnEvents(db, machineId, relayHeader)
+      : [];
+  if (swarm.length === 0 && launches.length === 0 && turnEvents.length === 0) {
+    return nextCommand(db, env, request, machineId);
+  }
 
   let response: Response;
   try {
@@ -152,6 +159,7 @@ export async function handlePollNext(
   const extra: Record<string, unknown> = {};
   if (swarm.length > 0) extra.swarm = swarm;
   if (launches.length > 0) extra.launches = launches;
+  if (turnEvents.length > 0) extra.turn_events = turnEvents;
 
   if (response.status === 204) return Response.json(extra);
   const body = (await response.json()) as Record<string, unknown>;

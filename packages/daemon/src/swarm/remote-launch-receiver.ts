@@ -54,6 +54,19 @@ export interface LaunchReceiverDeps {
   markRemoteReachable?: { grant(sessionId: string): Promise<unknown> };
   ack: (items: LaunchAckItem[]) => Promise<boolean>;
   onTagged?: (sessionId: string) => void;
+  /**
+   * Called once `honk launch` returns a `gse_` session id (launched or unconfirmed) so B can
+   * register it as a remote turn-relay target and flush any buffered first-turn events.
+   */
+  onRemoteSessionStarted?: (info: {
+    sessionId: string;
+    nativeId: string | null;
+    fromMachine: string;
+    launchId: string;
+    fromSession: string;
+    tag: string | null;
+    directory: string;
+  }) => void;
   spawn?: (
     cmd: string,
     args: ReadonlyArray<string>,
@@ -403,6 +416,24 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
 
   // 9. grant remote swarm reachability, settle and ack
   if (outcome.outcome === "launched") {
+    if (deps.onRemoteSessionStarted) {
+      try {
+        deps.onRemoteSessionStarted({
+          sessionId: outcome.sessionId,
+          nativeId: outcome.nativeId,
+          fromMachine,
+          launchId,
+          fromSession: from,
+          tag,
+          directory: resolvedDir,
+        });
+      } catch (err) {
+        log("onRemoteSessionStarted threw after launch", {
+          sessionId: outcome.sessionId,
+          err: String(err),
+        });
+      }
+    }
     if (deps.markRemoteReachable) {
       try {
         await deps.markRemoteReachable.grant(outcome.sessionId);
@@ -441,6 +472,24 @@ async function processOneLaunchItem(deps: LaunchReceiverDeps, raw: unknown): Pro
     );
   } else {
     // outcome.outcome === "unconfirmed"
+    if (outcome.sessionId && deps.onRemoteSessionStarted) {
+      try {
+        deps.onRemoteSessionStarted({
+          sessionId: outcome.sessionId,
+          nativeId: outcome.nativeId,
+          fromMachine,
+          launchId,
+          fromSession: from,
+          tag,
+          directory: resolvedDir,
+        });
+      } catch (err) {
+        log("onRemoteSessionStarted threw on unconfirmed launch", {
+          sessionId: outcome.sessionId,
+          err: String(err),
+        });
+      }
+    }
     if (outcome.sessionId && deps.markRemoteReachable) {
       try {
         await deps.markRemoteReachable.grant(outcome.sessionId);

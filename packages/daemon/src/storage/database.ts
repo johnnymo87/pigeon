@@ -28,6 +28,7 @@ import { initGooseInflightSchema } from "./goose-inflight-schema";
 import { GooseInflightRepository } from "./goose-inflight-repo";
 import { initRelayInboundSchema, RelayInboundRepository } from "./relay-inbound-repo";
 import { initRemoteLaunchSchema, RemoteLaunchRepository } from "./remote-launch-repo";
+import { initRemoteTurnsSchema, RemoteTurnsRepository } from "./remote-turns-repo";
 
 export interface StorageDb {
   db: BetterSqlite3.Database;
@@ -51,6 +52,8 @@ export interface StorageDb {
   relayInbound: RelayInboundRepository;
   /** Remote launch inbound, outbound, and results-seen storage (pigeon-k0qn.17). */
   remoteLaunch: RemoteLaunchRepository;
+  /** Remote goose worker turn-event relay & registry (eng-agent-platform-ul4.30). */
+  remoteTurns: RemoteTurnsRepository;
   serves: ServeInstanceRepo;
   assignments: SessionAssignmentRepo;
   leases: SessionLeaseRepo;
@@ -75,6 +78,7 @@ export function openStorageDb(path: string): StorageDb {
   initGooseInflightSchema(db);
   initRelayInboundSchema(db);
   initRemoteLaunchSchema(db);
+  initRemoteTurnsSchema(db);
   initAlertSchema(db);
   initRouteSchema(db);
   // Deliberately a SEPARATE schema call: this table must stay out of ROUTING_DDL,
@@ -98,6 +102,7 @@ export function openStorageDb(path: string): StorageDb {
     gooseInflight: new GooseInflightRepository(db),
     relayInbound: new RelayInboundRepository(db),
     remoteLaunch: new RemoteLaunchRepository(db),
+    remoteTurns: new RemoteTurnsRepository(db),
     serves: new ServeInstanceRepo(db),
     assignments: new SessionAssignmentRepo(db),
     leases: new SessionLeaseRepo(db),

@@ -568,6 +568,29 @@ export class RemoteLaunchRequester {
 
           const marked = this.storage.remoteLaunch.outbound.markResolved(launchId, outcome, now);
           if (marked) {
+            if (sessionId && sessionId.startsWith("gse_")) {
+              let reqTag: string | null = null;
+              let reqPrompt: string | null = null;
+              try {
+                const reqObj = JSON.parse(outbound.requestJson) as { tag?: unknown; prompt?: unknown };
+                if (typeof reqObj.tag === "string" && reqObj.tag) reqTag = reqObj.tag;
+                if (typeof reqObj.prompt === "string" && reqObj.prompt) reqPrompt = reqObj.prompt;
+              } catch {
+                // ignore
+              }
+              this.storage.remoteTurns.workers.upsertFromLaunch({
+                sessionId,
+                machine: outbound.toMachine,
+                launchId,
+                fromSession: outbound.fromSession,
+                tag: reqTag,
+                directory: outbound.directory,
+                prompt: reqPrompt,
+                createdAt: outbound.createdAt,
+                settledAt: now,
+                now,
+              });
+            }
             const payload = formatLaunchResult({
               launchId,
               machine: outbound.toMachine,

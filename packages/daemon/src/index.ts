@@ -5,9 +5,12 @@ import type { SessionRecord } from "./storage/types";
 import { loadConfig } from "./config";
 import { RelayClient, relayPollHeader } from "./worker/relay-client";
 import { RemoteLaunchClient } from "./worker/remote-launch-client";
+import { RemoteTurnsClient } from "./worker/remote-turns-client";
 import { processRelayItems } from "./swarm/relay-receiver";
 import { RelayFailSender } from "./swarm/relay-fail-sender";
 import { RemoteLaunchRequester } from "./swarm/remote-launch-requester";
+import { RemoteTurnRelay, createHonkRunningChecker } from "./swarm/remote-turn-relay";
+import { REMOTE_WORKERS_RETENTION_MS } from "./storage/remote-turns-repo";
 import {
   type LaunchReceiverDeps,
 } from "./swarm/remote-launch-receiver";
@@ -557,6 +560,21 @@ const remoteLaunchClient = config.workerUrl && config.workerApiKey
   ? new RemoteLaunchClient({ workerUrl: config.workerUrl, apiKey: config.workerApiKey })
   : undefined;
 
+const remoteTurnsClient = config.workerUrl && config.workerApiKey
+  ? new RemoteTurnsClient({ workerUrl: config.workerUrl, apiKey: config.workerApiKey })
+  : undefined;
+
+const remoteTurnRelay = remoteTurnsClient && config.machineId
+  ? new RemoteTurnRelay({
+      storage,
+      client: remoteTurnsClient,
+      selfMachineId: config.machineId,
+      ...(config.gooseAcpUrl
+        ? { checkHonkRunning: createHonkRunningChecker(config.gooseAcpUrl, config.gooseAcpToken) }
+        : {}),
+    })
+  : undefined;
+
 // Launch capability needs Goose (gooseAcpUrl + honk binary), the remote-launch client,
 // and the Slack alarm webhook (see launch-capability.ts). A change is logged once.
 let lastLaunchCapableLog: string | undefined;
@@ -645,6 +663,9 @@ const launchReceiverDeps: LaunchReceiverDeps | undefined = remoteLaunchClient
       markRemoteReachable: markGooseRemoteReachable,
       ack: (items) => remoteLaunchClient.ack(items),
       onTagged: (sessionId: string) => tagResolver.refreshNow(sessionId),
+      onRemoteSessionStarted: remoteTurnRelay
+        ? (info) => remoteTurnRelay.onTargetRegistered(info)
+        : undefined,
     }
   : undefined;
 
@@ -676,6 +697,7 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
             config.swarmRelayAcceptFrom,
             true,
             launchCapableNow() ? config.remoteLaunchFrom : [],
+            Boolean(remoteTurnRelay),
           ),
       },
       {
@@ -706,6 +728,17 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
                   },
                   items,
                 );
+              },
+            }
+          : {}),
+        // Remote goose worker turn events (eng-agent-platform-ul4.30).
+        ...(remoteTurnRelay && remoteTurnsClient
+          ? {
+              onTurnEvents: async (items: unknown[]) => {
+                const acks = remoteTurnRelay.processIncoming(items);
+                if (acks.length > 0) {
+                  await remoteTurnsClient.ack(acks);
+                }
               },
             }
           : {}),
@@ -1167,6 +1200,15 @@ if (launchReceiverDeps) {
   );
 }
 
+let remoteTurnsTickTimer: NodeJS.Timeout | undefined;
+let remoteTurnsReconcileTimer: NodeJS.Timeout | undefined;
+let remoteTurnsStartupReconcileTimer: NodeJS.Timeout | undefined;
+if (remoteTurnRelay) {
+  remoteTurnsTickTimer = setInterval(() => void remoteTurnRelay.tick(), 5_000);
+  remoteTurnsStartupReconcileTimer = setTimeout(() => void remoteTurnRelay.reconcileInFlight(), 30_000);
+  remoteTurnsReconcileTimer = setInterval(() => void remoteTurnRelay.reconcileInFlight(), 30 * 60_000);
+}
+
 if (swarmArbiter) {
   swarmArbiter.start(500);
   console.log("[pigeon-daemon] swarm arbiter started (interval=500ms)");
@@ -1233,6 +1275,18 @@ setInterval(() => {
   if (totalRemoteLaunchCleaned > 0) {
     console.log(
       `[remote-launch] pruned ${totalRemoteLaunchCleaned} records (inbound=${remoteLaunchCleaned.inbound}, outbound=${remoteLaunchCleaned.outbound}, resultsSeen=${remoteLaunchCleaned.resultsSeen})`,
+    );
+  }
+
+  const remoteTurnsCleaned = storage.remoteTurns.pruneOlderThan(
+    now - REMOTE_WORKERS_RETENTION_MS,
+    now - 8 * 24 * 60 * 60 * 1000,
+  );
+  const totalRemoteTurnsCleaned =
+    remoteTurnsCleaned.targets + remoteTurnsCleaned.outbox + remoteTurnsCleaned.workers;
+  if (totalRemoteTurnsCleaned > 0) {
+    console.log(
+      `[remote-turns] pruned ${totalRemoteTurnsCleaned} records (targets=${remoteTurnsCleaned.targets}, outbox=${remoteTurnsCleaned.outbox}, workers=${remoteTurnsCleaned.workers})`,
     );
   }
 
@@ -1478,6 +1532,7 @@ const app = createApp(storage, {
   remoteLaunch: remoteLaunchRequester,
   gooseQueueStatus: gooseRunners ? (sid) => gooseRunners.queueStatus(sid) : undefined,
   lookupGooseModel: (backendSessionId) => lookupGooseSessionModel(backendSessionId),
+  onGooseTurnEvent: remoteTurnRelay ? (ev) => remoteTurnRelay.onTurnEvent(ev) : undefined,
   sessionRename: {
     renameGoose: gooseRunners
       ? (session, title) => gooseRunners.get(session).rename(title)
@@ -1568,6 +1623,18 @@ async function shutdown(signal: string): Promise<void> {
   if (remoteLaunchAckRetryTimer) {
     clearInterval(remoteLaunchAckRetryTimer);
     remoteLaunchAckRetryTimer = undefined;
+  }
+  if (remoteTurnsTickTimer) {
+    clearInterval(remoteTurnsTickTimer);
+    remoteTurnsTickTimer = undefined;
+  }
+  if (remoteTurnsStartupReconcileTimer) {
+    clearTimeout(remoteTurnsStartupReconcileTimer);
+    remoteTurnsStartupReconcileTimer = undefined;
+  }
+  if (remoteTurnsReconcileTimer) {
+    clearInterval(remoteTurnsReconcileTimer);
+    remoteTurnsReconcileTimer = undefined;
   }
   relayFailSender?.stop();
 

@@ -186,6 +186,27 @@ CREATE TABLE IF NOT EXISTS machine_launch_accept (
   updated_at  INTEGER NOT NULL
 );
 
+-- Remote goose worker turn events (eng-agent-platform-ul4.30): target machine B relays
+-- honkd turn.started / turn.ended events for swarm_launch'd sessions back to launching machine A.
+-- Kept 24h while queued/leased (covers sleeping laptops), pruned after 7d once settled.
+CREATE TABLE IF NOT EXISTS remote_turn_events (
+  from_machine  TEXT NOT NULL,
+  event_id      TEXT NOT NULL,
+  to_machine    TEXT NOT NULL,
+  session_id    TEXT NOT NULL,
+  body_json     TEXT NOT NULL,
+  body_sha256   TEXT NOT NULL,
+  status        TEXT NOT NULL DEFAULT 'queued', -- queued | leased | delivered | refused | expired
+  lease_count   INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL,
+  leased_at     INTEGER,
+  expires_at    INTEGER NOT NULL,
+  settled_at    INTEGER,
+  PRIMARY KEY (from_machine, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_remote_turn_events_handout
+  ON remote_turn_events(to_machine, status, created_at);
+
 -- Slack conversations (chat-transport phase 2, pigeon-4ogz.3). The daemon contract stays
 -- Telegram-shaped, so a Slack channel is addressed by an integer handle. The seed row at 2^40 - 1
 -- makes AUTOINCREMENT hand out handles from 2^40 up without writing sqlite_sequence (D1-safe),

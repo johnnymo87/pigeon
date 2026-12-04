@@ -462,6 +462,11 @@ export interface PollerCallbacks {
    * and before command dispatch. A throw is logged and does not cost the command.
    */
   onLaunchItems?: (items: unknown[]) => Promise<void>;
+  /**
+   * Remote goose worker turn events from a poll response (eng-agent-platform-ul4.30),
+   * awaited after `onLaunchItems` and before command dispatch.
+   */
+  onTurnEvents?: (items: unknown[]) => Promise<void>;
 }
 
 export interface PollerDeps {
@@ -567,7 +572,7 @@ export class Poller {
     }
     this.polling = true;
     try {
-      const { msg, swarm, launches } = await this.pollNext();
+      const { msg, swarm, launches, turnEvents } = await this.pollNext();
       if (swarm.length > 0 && this.callbacks.onRelayItems) {
         try {
           await this.callbacks.onRelayItems(swarm);
@@ -580,6 +585,13 @@ export class Poller {
           await this.callbacks.onLaunchItems(launches);
         } catch (err) {
           console.warn("[poller] launch items failed:", err instanceof Error ? err.message : String(err));
+        }
+      }
+      if (turnEvents.length > 0 && this.callbacks.onTurnEvents) {
+        try {
+          await this.callbacks.onTurnEvents(turnEvents);
+        } catch (err) {
+          console.warn("[poller] turn events failed:", err instanceof Error ? err.message : String(err));
         }
       }
       if (msg === null) {
@@ -599,11 +611,17 @@ export class Poller {
   }
 
   /**
-   * One poll: the next command (null for none), any relay items, and any remote launch items.
-   * A relay-aware worker answers a poll with relay or launch items but no command as 200
-   * `{swarm?, launches?}` with no `commandId`.
+   * One poll: the next command (null for none), any relay items, any remote launch items,
+   * and any remote turn events.
+   * A relay-aware worker answers a poll with relay, launch, or turn items but no command as 200
+   * `{swarm?, launches?, turn_events?}` with no `commandId`.
    */
-  async pollNext(): Promise<{ msg: WorkerMessage | null; swarm: unknown[]; launches: unknown[] }> {
+  async pollNext(): Promise<{
+    msg: WorkerMessage | null;
+    swarm: unknown[];
+    launches: unknown[];
+    turnEvents: unknown[];
+  }> {
     const url = `${this.config.workerUrl}/machines/${encodeURIComponent(this.config.machineId)}/next`;
     const relayHeader = this.config.relayHeaderFn ? this.config.relayHeaderFn() : this.config.relayHeader;
     const response = await this.fetchFn(url, {
@@ -632,7 +650,7 @@ export class Poller {
     }
 
     if (response.status === 204) {
-      return { msg: null, swarm: [], launches: [] };
+      return { msg: null, swarm: [], launches: [], turnEvents: [] };
     }
 
     if (!response.ok) {
@@ -642,9 +660,10 @@ export class Poller {
     const body = (await response.json()) as Record<string, unknown>;
     const swarm = Array.isArray(body.swarm) ? (body.swarm as unknown[]) : [];
     const launches = Array.isArray(body.launches) ? (body.launches as unknown[]) : [];
-    if (typeof body.commandId !== "string") return { msg: null, swarm, launches };
-    const { swarm: _swarm, launches: _launches, ...command } = body;
-    return { msg: command as unknown as WorkerMessage, swarm, launches };
+    const turnEvents = Array.isArray(body.turn_events) ? (body.turn_events as unknown[]) : [];
+    if (typeof body.commandId !== "string") return { msg: null, swarm, launches, turnEvents };
+    const { swarm: _swarm, launches: _launches, turn_events: _turnEvents, ...command } = body;
+    return { msg: command as unknown as WorkerMessage, swarm, launches, turnEvents };
   }
 
   /**

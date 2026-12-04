@@ -494,12 +494,15 @@ export async function handleRelayFail(db: D1Database, env: Env, request: Request
   });
 }
 
-/** Parsed `X-Pigeon-Swarm-Relay: accept=a,b; launch=c,d; failures=1`. Null when the header is absent. */
-export function parseRelayHeader(value: string | null): { accept: string[]; launch: string[]; failures: boolean } | null {
+/** Parsed `X-Pigeon-Swarm-Relay: accept=a,b; launch=c,d; failures=1; turns=1`. Null when the header is absent. */
+export function parseRelayHeader(
+  value: string | null,
+): { accept: string[]; launch: string[]; failures: boolean; turns: boolean } | null {
   if (value === null) return null;
   let accept: string[] = [];
   let launch: string[] = [];
   let failures = false;
+  let turns = false;
   for (const part of value.split(";")) {
     const [k, v = ""] = part.split("=", 2).map((s) => s.trim());
     if (k === "accept") {
@@ -514,12 +517,15 @@ export function parseRelayHeader(value: string | null): { accept: string[]; laun
         .filter((s) => MACHINE_ID_PATTERN.test(s));
     } else if (k === "failures") {
       failures = v === "1";
+    } else if (k === "turns") {
+      turns = v === "1";
     }
   }
   return {
     accept: [...new Set(accept)].sort().slice(0, RELAY_MAX_ACCEPT),
     launch: [...new Set(launch)].sort().slice(0, RELAY_MAX_ACCEPT),
     failures,
+    turns,
   };
 }
 
