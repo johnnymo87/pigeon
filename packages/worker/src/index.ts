@@ -13,6 +13,7 @@ import { handleTopicRename } from "./topic-rename";
 import { handleWhoami } from "./credentials";
 import { handleRelay, handleRelayAck, handleRelayFail, runRelayExpiry } from "./relay";
 import { handleLaunchRelay, handleLaunchRelayAck, runLaunchExpiry } from "./remote-launch";
+import { handleTurnRelay, handleTurnRelayAck, runTurnEventsExpiry } from "./remote-turns";
 import { handleRemoteSessions } from "./remote-sessions";
 import { sweepSlackPosts } from "./chat/slack-posts";
 import { sweepSlackQuotes } from "./slack-quotes";
@@ -68,6 +69,14 @@ export default {
         }
         if (path === "/launch/relay/ack" && method === "POST") {
           return handleLaunchRelayAck(db, env, request);
+        }
+
+        // Remote goose worker turn events (eng-agent-platform-ul4.30). Machine credentials only.
+        if (path === "/turns/relay" && method === "POST") {
+          return handleTurnRelay(db, env, request);
+        }
+        if (path === "/turns/relay/ack" && method === "POST") {
+          return handleTurnRelayAck(db, env, request);
         }
 
         // Sessions
@@ -218,6 +227,12 @@ export default {
       if (launch.expired > 0 || launch.pruned > 0) console.log("[remote-launch] expiry", launch);
     } catch (err) {
       console.error("Launch expiry failed:", err);
+    }
+    try {
+      const turns = await runTurnEventsExpiry(env.DB);
+      if (turns.expired > 0 || turns.pruned > 0) console.log("[remote-turns] expiry", turns);
+    } catch (err) {
+      console.error("Turn events expiry failed:", err);
     }
     try {
       await sweepStaleSessions(env.DB);

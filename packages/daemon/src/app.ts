@@ -40,6 +40,7 @@ import { enqueueSwarmChatNotice, enqueueSwarmCancelNotice } from "./swarm/chat-n
 import { bankOrInsertSwarmMessage } from "./swarm/bank-or-insert";
 import { shouldAllowRemoteGooseTarget } from "./swarm/remote-goose-target";
 import type { RemoteLaunchRequester } from "./swarm/remote-launch-requester";
+import type { RawHookTurnEvent } from "./swarm/remote-turn-relay";
 import { hashPrompt } from "./hash-prompt";
 import { ChatMessageBuilder } from "./chat-message";
 import { buildRichMarkdown } from "./rich-markdown";
@@ -392,6 +393,12 @@ export interface AppOptions {
    * want to touch the host's goose sessions.db.
    */
   lookupGooseModel?: (backendSessionId: string) => string | undefined;
+  /**
+   * Tap invoked on every validated `POST /goose/turn-event` BEFORE `getByBackendSessionId`,
+   * `notify=false`, and `own_turn` filters so remote-launched sessions relay all turns back
+   * to their launching machine (eng-agent-platform-ul4.30).
+   */
+  onGooseTurnEvent?: (ev: RawHookTurnEvent) => void;
 }
 
 /** Bound on the worker call behind `GET /swarm/remote-sessions`. An agent is waiting on it. */
@@ -1451,6 +1458,63 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         return Response.json({ ...result.listing, relay_send: opts.swarmRelaySend === true });
       }
 
+      // Remote goose workers launched from this machine (eng-agent-platform-ul4.30):
+      // returns each remote worker row with its relayed turns, plus `inbound_session_ids`
+      // (sessions launched ON this machine by another machine, so local stall-watch skips them).
+      if (request.method === "GET" && url.pathname === "/swarm/remote-workers") {
+        const tagParam = url.searchParams.get("tag")?.trim() || undefined;
+        const sidParam = url.searchParams.get("session_id")?.trim() || undefined;
+        const workerRows = storage.remoteTurns.workers.list({
+          ...(tagParam ? { tag: tagParam } : {}),
+          ...(sidParam ? { sessionId: sidParam } : {}),
+        });
+        const workers = workerRows.map((w) => {
+          const turnRows = storage.remoteTurns.turns.listBySession(w.sessionId);
+          return {
+            session_id: w.sessionId,
+            machine: w.machine,
+            launch_id: w.launchId,
+            from_session: w.fromSession,
+            tag: w.tag,
+            directory: w.directory,
+            prompt: w.prompt,
+            title: w.title,
+            cwd: w.cwd,
+            native_id: w.nativeId,
+            created_at: w.createdAt,
+            settled_at: w.settledAt,
+            updated_at: w.updatedAt,
+            turns: turnRows.map((t) => {
+              let usage: Record<string, unknown> | null = null;
+              if (t.usageJson) {
+                try {
+                  usage = JSON.parse(t.usageJson) as Record<string, unknown>;
+                } catch {
+                  usage = null;
+                }
+              }
+              return {
+                event_id: t.eventId,
+                type: t.type,
+                upstream_id: t.upstreamId,
+                seq: t.seq,
+                at_ms: t.atMs,
+                effective_ms: t.effectiveMs,
+                prompt_text: t.promptText,
+                final_text: t.finalText,
+                stop_reason: t.stopReason,
+                honk_reason: t.honkReason,
+                error: t.error,
+                usage,
+                received_at: t.receivedAt,
+              };
+            }),
+          };
+        });
+        const inbound_session_ids = storage.remoteTurns.targets.listActiveSessionIds();
+        return Response.json({ ok: true, workers, inbound_session_ids });
+      }
+
       if (request.method === "GET" && url.pathname === "/swarm/inbox") {
         const sessionId = url.searchParams.get("session");
         if (!sessionId) return Response.json({ error: "session is required" }, { status: 400 });
@@ -2139,6 +2203,31 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         if (typeof body.upstream_id !== "string" || !body.upstream_id) {
           console.log("[goose-turn-event] rejected: missing upstream_id");
           return Response.json({ error: "upstream_id is required" }, { status: 400 });
+        }
+
+        // Tap BEFORE session lookup / notify=false / own_turn filters so remote-launched
+        // sessions relay every turn back to their launching machine even for own turns or
+        // after a 7-day session-reaper cleanup.
+        if (opts.onGooseTurnEvent) {
+          try {
+            opts.onGooseTurnEvent({
+              type: body.type,
+              session_id: body.session_id,
+              upstream_id: body.upstream_id,
+              at_ms: typeof body.at_ms === "number" ? body.at_ms : undefined,
+              prompt_text: typeof body.prompt_text === "string" ? body.prompt_text : null,
+              final_text: typeof body.final_text === "string" ? body.final_text : null,
+              stop_reason: typeof body.stop_reason === "string" ? body.stop_reason : null,
+              honk_reason: typeof body.honk_reason === "string" ? body.honk_reason : null,
+              error: typeof body.error === "string" ? body.error : null,
+              usage:
+                body.usage && typeof body.usage === "object" && !Array.isArray(body.usage)
+                  ? (body.usage as Record<string, unknown>)
+                  : null,
+            });
+          } catch (err) {
+            console.warn("[goose-turn-event] onGooseTurnEvent failed:", err instanceof Error ? err.message : String(err));
+          }
         }
 
         const row = storage.sessions.getByBackendSessionId(body.session_id);

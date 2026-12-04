@@ -166,10 +166,12 @@ export function relayPollHeader(
   acceptFrom: readonly string[],
   failures: boolean,
   launchFrom: readonly string[] = [],
+  turns: boolean = false,
 ): string | null {
-  if (acceptFrom.length === 0 && !failures && launchFrom.length === 0) return null;
+  if (acceptFrom.length === 0 && !failures && launchFrom.length === 0 && !turns) return null;
   const parts: string[] = [`accept=${acceptFrom.join(",")}`];
   if (launchFrom.length > 0) parts.push(`launch=${launchFrom.join(",")}`);
   if (failures) parts.push("failures=1");
+  if (turns) parts.push("turns=1");
   return parts.join("; ");
 }
