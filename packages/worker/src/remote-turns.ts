@@ -279,13 +279,15 @@ export async function handOutTurnEvents(
          WHERE rowid IN (
            SELECT rowid FROM remote_turn_events
            WHERE to_machine = ?
-             AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
+             AND status IN ('queued', 'leased')
+             AND (status = 'queued' OR leased_at < ?)
              AND lease_count < ?
              AND expires_at > ?
            ORDER BY created_at ASC
            LIMIT ?
          )
-         AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
+         AND status IN ('queued', 'leased')
+         AND (status = 'queued' OR leased_at < ?)
          RETURNING from_machine, event_id, body_json, created_at`,
       )
       .bind(

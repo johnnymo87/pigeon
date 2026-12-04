@@ -206,6 +206,8 @@ CREATE TABLE IF NOT EXISTS remote_turn_events (
 );
 CREATE INDEX IF NOT EXISTS idx_remote_turn_events_handout
   ON remote_turn_events(to_machine, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_remote_turn_events_expiry
+  ON remote_turn_events(status, expires_at);
 
 -- Slack conversations (chat-transport phase 2, pigeon-4ogz.3). The daemon contract stays
 -- Telegram-shaped, so a Slack channel is addressed by an integer handle. The seed row at 2^40 - 1

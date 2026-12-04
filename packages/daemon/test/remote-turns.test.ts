@@ -173,7 +173,7 @@ describe("remote goose worker turn-event relay", () => {
     honkResult = null;
     expect(await relay.reconcileInFlight()).toBe(0);
 
-    // honkd confirms not running -> emits reconciled turn.ended.
+    // honkd confirms not running -> emits reconciled turn.ended with _rec suffix.
     honkResult = new Map([[NATIVE_ID, false]]);
     expect(await relay.reconcileInFlight()).toBe(1);
     await relay.tick();
@@ -183,6 +183,91 @@ describe("remote goose worker turn-event relay", () => {
       upstream_id: "hk3_1-1",
       honk_reason: "reconciled",
     });
+    expect(sent[1]!.event_id.endsWith("_rec")).toBe(true);
+
+    // Real turn.ended arriving later uses a distinct event_id and is NOT dropped by INSERT OR IGNORE.
+    relay.onTurnEvent({
+      type: "turn.ended",
+      session_id: NATIVE_ID,
+      upstream_id: "hk3_1-1",
+      at_ms: now + 1_000,
+      final_text: "Real reply arrived late",
+      stop_reason: "end_turn",
+    });
+    await relay.tick();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]!.final_text).toBe("Real reply arrived late");
+    expect(sent[2]!.event_id).not.toBe(sent[1]!.event_id);
+  });
+
+  it("A side: real turn.ended supersedes reconciled tombstone and refuses wrong from_machine", () => {
+    const storage = openStorageDb(":memory:");
+    const now = 1_796_420_000_000;
+    const relay = new RemoteTurnRelay({
+      storage,
+      client: {
+        send: async () => ({ kind: "accepted", duplicate: false }),
+        ack: async () => true,
+      },
+      selfMachineId: "cloudbox",
+      nowFn: () => now,
+      log: () => {},
+    });
+
+    // Reconciled event arrives first from devbox
+    const acks1 = relay.processIncoming([
+      {
+        item: "turn_event",
+        from_machine: "devbox",
+        event_id: "te_hk1_rec",
+        session_id: GSE_WORKER,
+        type: "turn.ended",
+        upstream_id: "hk1_1-1",
+        seq: 2,
+        at_ms: now,
+        tag: "security",
+        honk_reason: "reconciled",
+      },
+    ]);
+    expect(acks1[0]!.outcome).toBe("delivered");
+    expect(storage.remoteTurns.turns.listBySession(GSE_WORKER)).toHaveLength(1);
+
+    // Spoofed event from macbook for same session is refused
+    const acksBad = relay.processIncoming([
+      {
+        item: "turn_event",
+        from_machine: "macbook",
+        event_id: "te_spoof",
+        session_id: GSE_WORKER,
+        type: "turn.ended",
+        upstream_id: "hk1_1-1",
+        seq: 3,
+        at_ms: now + 1000,
+        final_text: "spoofed",
+      },
+    ]);
+    expect(acksBad[0]!.outcome).toBe("refused");
+
+    // Real turn.ended from devbox supersedes the reconciled row
+    const acks2 = relay.processIncoming([
+      {
+        item: "turn_event",
+        from_machine: "devbox",
+        event_id: "te_hk1_real",
+        session_id: GSE_WORKER,
+        type: "turn.ended",
+        upstream_id: "hk1_1-1",
+        seq: 3,
+        at_ms: now + 2000,
+        final_text: "Real answer",
+        stop_reason: "end_turn",
+      },
+    ]);
+    expect(acks2[0]!.outcome).toBe("delivered");
+    const turns = storage.remoteTurns.turns.listBySession(GSE_WORKER);
+    expect(turns).toHaveLength(1);
+    expect(turns[0]!.eventId).toBe("te_hk1_real");
+    expect(turns[0]!.finalText).toBe("Real answer");
   });
 
   it("A side: processIncoming orders by seq, stamps monotonic effective_ms, and exposes GET /swarm/remote-workers", async () => {

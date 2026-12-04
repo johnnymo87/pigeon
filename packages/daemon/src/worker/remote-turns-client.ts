@@ -52,7 +52,6 @@ const PERMANENT_CODES = new Set([
   "invalid",
   "same_machine",
   "event_id_conflict",
-  "not_accepted",
 ]);
 
 export class RemoteTurnsClient {

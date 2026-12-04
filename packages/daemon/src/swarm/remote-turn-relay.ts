@@ -26,7 +26,8 @@ import type {
 import { capText } from "../goose/render-turn";
 import { webSocketTransport } from "../goose/ws-transport";
 
-export const TURN_TEXT_CAP_CHARS = 16_000;
+export const TURN_TEXT_CAP_CHARS = 12_000;
+const TURN_MAX_BODY_BYTES = 44 * 1024; // comfortably below worker's 48 KiB JSON limit
 export const BUFFER_TTL_MS = 5 * 60_000;
 const BUFFER_MAX_SESSIONS = 200;
 const BUFFER_MAX_PER_SESSION = 10;
@@ -199,13 +200,18 @@ export class RemoteTurnRelay {
     }
   }
 
-  private enqueueForTarget(sessionId: string, raw: RawHookTurnEvent): void {
+  private enqueueForTarget(
+    sessionId: string,
+    raw: RawHookTurnEvent,
+    opts?: { eventIdSuffix?: string },
+  ): void {
     const target = this.storage.remoteTurns.targets.getBySessionId(sessionId);
     if (!target || target.fromMachine === this.selfMachineId) return;
 
     const now = this.nowFn();
     const nativeId = raw.session_id || target.nativeId || sessionId;
-    const eventId = deterministicTurnEventId(nativeId, raw.upstream_id, raw.type);
+    const baseEventId = deterministicTurnEventId(nativeId, raw.upstream_id, raw.type);
+    const eventId = opts?.eventIdSuffix ? `${baseEventId}${opts.eventIdSuffix}` : baseEventId;
     const seq = this.storage.remoteTurns.targets.allocateSeqAndMark(
       target.sessionId,
       raw.type,
@@ -220,22 +226,24 @@ export class RemoteTurnRelay {
         ? Math.floor(raw.at_ms)
         : now;
 
+    // Drop prompt_text on turn.ended (A already gets it on turn.started) and cap every
+    // metadata field to worker limits so body_json never trips 400 invalid.
     const body: RemoteTurnEventBody = {
       event_id: eventId,
       to_machine: target.fromMachine,
       session_id: target.sessionId,
       type: raw.type,
-      upstream_id: raw.upstream_id,
+      upstream_id: optStr(raw.upstream_id, 128) ?? raw.upstream_id.slice(0, 128),
       seq,
       at_ms: atMs,
-      launch_id: target.launchId,
-      from_session: target.fromSession,
-      tag: target.tag,
-      directory: target.directory || sessRow?.cwd || null,
-      title: sessRow?.title || sessRow?.label || null,
-      cwd: sessRow?.cwd || target.directory || null,
-      native_id: nativeId,
-      prompt_text: capOpt(raw.prompt_text),
+      launch_id: optStr(target.launchId, 128),
+      from_session: optStr(target.fromSession, 128),
+      tag: optStr(target.tag, 128),
+      directory: optStr(target.directory || sessRow?.cwd || null, 512),
+      title: optStr(sessRow?.title || sessRow?.label || null, 512),
+      cwd: optStr(sessRow?.cwd || target.directory || null, 512),
+      native_id: optStr(nativeId, 128),
+      prompt_text: raw.type === "turn.started" ? capOpt(raw.prompt_text) : null,
       final_text: raw.type === "turn.ended" ? capOpt(raw.final_text) : null,
       stop_reason: raw.type === "turn.ended" ? optStr(raw.stop_reason, 128) : null,
       honk_reason: raw.type === "turn.ended" ? optStr(raw.honk_reason, 128) : null,
@@ -243,11 +251,29 @@ export class RemoteTurnRelay {
       usage: raw.type === "turn.ended" && raw.usage && typeof raw.usage === "object" ? raw.usage : null,
     };
 
+    // Enforce UTF-8 serialized byte budget (multi-byte UTF-8 + JSON escaping can expand strings).
+    let serialized = JSON.stringify(body);
+    if (Buffer.byteLength(serialized, "utf8") > TURN_MAX_BODY_BYTES) {
+      if (body.prompt_text) {
+        body.prompt_text = `${capText(body.prompt_text, 4_000).text}\n\n[... truncated]`;
+      }
+      if (body.final_text) {
+        body.final_text = `${capText(body.final_text, 4_000).text}\n\n[... truncated]`;
+      }
+      serialized = JSON.stringify(body);
+      if (Buffer.byteLength(serialized, "utf8") > TURN_MAX_BODY_BYTES) {
+        body.prompt_text = null;
+        body.final_text = null;
+        body.usage = null;
+        serialized = JSON.stringify(body);
+      }
+    }
+
     this.storage.remoteTurns.outbox.enqueue({
       eventId,
       toMachine: target.fromMachine,
       sessionId: target.sessionId,
-      bodyJson: JSON.stringify(body),
+      bodyJson: serialized,
       now,
     });
   }
@@ -268,7 +294,22 @@ export class RemoteTurnRelay {
           this.storage.remoteTurns.outbox.markFailed(row.eventId, "corrupt body_json", now);
           continue;
         }
-        const ans = await this.client.send(parsed);
+        let ans = await this.client.send(parsed);
+        // Never leave A thinking a worker is busy forever because a turn.ended payload tripped
+        // validation: retry once with text/metadata stripped (minimal tombstone).
+        if (ans.kind === "permanent" && ans.code === "invalid" && parsed.type === "turn.ended") {
+          const minimal: RemoteTurnEventBody = {
+            event_id: parsed.event_id,
+            to_machine: parsed.to_machine,
+            session_id: parsed.session_id,
+            type: "turn.ended",
+            upstream_id: parsed.upstream_id.slice(0, 128),
+            seq: parsed.seq,
+            at_ms: parsed.at_ms,
+            honk_reason: parsed.honk_reason ?? "truncated",
+          };
+          ans = await this.client.send(minimal);
+        }
         const afterNow = this.nowFn();
         if (ans.kind === "accepted") {
           this.storage.remoteTurns.outbox.markSent(row.eventId, afterNow);
@@ -333,13 +374,17 @@ export class RemoteTurnRelay {
         // Only reconcile when honkd explicitly confirmed not running (false); undefined means unknown.
         if (runningMap.get(target.nativeId) !== false) continue;
 
-        this.enqueueForTarget(target.sessionId, {
-          type: "turn.ended",
-          session_id: target.nativeId,
-          upstream_id: target.lastUpstreamId,
-          at_ms: this.nowFn(),
-          honk_reason: "reconciled",
-        });
+        this.enqueueForTarget(
+          target.sessionId,
+          {
+            type: "turn.ended",
+            session_id: target.nativeId,
+            upstream_id: target.lastUpstreamId,
+            at_ms: this.nowFn(),
+            honk_reason: "reconciled",
+          },
+          { eventIdSuffix: "_rec" },
+        );
         reconciled++;
       }
 
@@ -443,6 +488,11 @@ export class RemoteTurnRelay {
     const now = this.nowFn();
     for (const v of valid) {
       try {
+        const existingWorker = this.storage.remoteTurns.workers.get(v.sessionId);
+        if (existingWorker && existingWorker.machine !== v.fromMachine) {
+          acks.push({ from_machine: v.fromMachine, event_id: v.eventId, outcome: "refused" });
+          continue;
+        }
         this.storage.db.transaction(() => {
           this.storage.remoteTurns.workers.upsertFromTurnEvent({
             sessionId: v.sessionId,
@@ -550,7 +600,6 @@ export function createHonkRunningChecker(url: string, authToken?: string): HonkR
       const out = new Map<string, boolean>();
       for (const [cwd, wanted] of wantedByCwd.entries()) {
         let cursor: string | undefined;
-        let finishedAllPages = false;
         for (let page = 0; page < 20; page++) {
           const res = (await rpc("session/list", cursor ? { cwd, cursor } : { cwd })) as {
             sessions?: Array<{
@@ -571,15 +620,7 @@ export function createHonkRunningChecker(url: string, authToken?: string): HonkR
           }
           cursor = res.nextCursor ?? res.next_cursor;
           const allFound = [...wanted].every((id) => out.has(id));
-          if (!cursor || allFound) {
-            finishedAllPages = !cursor || allFound;
-            break;
-          }
-        }
-        if (finishedAllPages) {
-          for (const id of wanted) {
-            if (!out.has(id)) out.set(id, false);
-          }
+          if (!cursor || allFound) break;
         }
       }
       return out;

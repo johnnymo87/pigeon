@@ -613,6 +613,17 @@ export class RemoteWorkerTurnsRepo {
           input.usageJson ?? null,
           input.receivedAt,
         );
+      // If a real turn.ended arrives after a synthetic reconciled turn.ended for the same
+      // upstream_id, drop the stale reconciled tombstone so the real reply supersedes it.
+      if (input.type === "turn.ended" && input.honkReason !== "reconciled") {
+        this.db
+          .prepare(
+            `DELETE FROM remote_worker_turns
+             WHERE session_id = ? AND upstream_id = ? AND type = 'turn.ended'
+               AND honk_reason = 'reconciled' AND event_id <> ?`,
+          )
+          .run(input.sessionId, input.upstreamId, input.eventId);
+      }
       return true;
     });
     return tx();
