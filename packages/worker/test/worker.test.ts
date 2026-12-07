@@ -2356,8 +2356,8 @@ describe("POST /notifications/edit", () => {
 
 // ─── Poll and Ack Endpoints ────────────────────────────────────────────
 
-function makeRequest(url: string, opts: { method?: string; auth?: boolean } = {}) {
-  const headers: Record<string, string> = {};
+function makeRequest(url: string, opts: { method?: string; auth?: boolean; headers?: Record<string, string> } = {}) {
+  const headers: Record<string, string> = { ...(opts.headers ?? {}) };
   if (opts.auth !== false) {
     headers["Authorization"] = "Bearer test-api-key";
   }
@@ -2444,7 +2444,7 @@ describe("poll and ack endpoints", () => {
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
     ).bind("launch-cmd-1", "machine-launch", "run all tests", "8248645256", "/home/dev/project", now).run();
 
-    const req = makeRequest("https://worker/machines/machine-launch/next");
+    const req = makeRequest("https://worker/machines/machine-launch/next", { headers: { "X-Pigeon-Backends": "goose" } });
     const res = await handlePollNext(env.DB, env, req, "machine-launch");
     expect(res.status).toBe(200);
 
@@ -2467,7 +2467,7 @@ describe("poll and ack endpoints", () => {
     ).bind("launch-cmd-tag-1", "machine-launch-tag", "run all tests", "8248645256", "/home/dev/project",
            JSON.stringify({ tag: "launch-tag" }), now).run();
 
-    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-tag/next"), "machine-launch-tag");
+    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-tag/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-tag");
     const body = await res.json() as Record<string, unknown>;
     expect(body.commandType).toBe("launch");
     expect(body.prompt).toBe("run all tests");
@@ -2481,7 +2481,7 @@ describe("poll and ack endpoints", () => {
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
     ).bind("launch-cmd-tag-2", "machine-launch-untagged", "run all tests", "8248645256", "/home/dev/project", now).run();
 
-    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-untagged/next"), "machine-launch-untagged");
+    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-untagged/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-untagged");
     const body = await res.json() as Record<string, unknown>;
     // Undefined, not "": an empty-string tag would fail the daemon's validator
     // and put a spurious "Tag not applied" line on every ordinary launch.
@@ -2497,7 +2497,7 @@ describe("poll and ack endpoints", () => {
     ).bind("launch-cmd-inherit-1", "machine-launch-inherit", "run all tests", "8248645256", "/home/dev/project",
            JSON.stringify({ inheritFromSessionId: "ses_parent123" }), now).run();
 
-    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-inherit/next"), "machine-launch-inherit");
+    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-inherit/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-inherit");
     const body = await res.json() as Record<string, unknown>;
     expect(body.commandType).toBe("launch");
     expect(body.inheritFromSessionId).toBe("ses_parent123");
@@ -2512,7 +2512,7 @@ describe("poll and ack endpoints", () => {
     ).bind("launch-cmd-model-1", "machine-launch-model", "run all tests", "8248645256", "/home/dev/project",
            JSON.stringify({ model: "claude-opus-5-5" }), now).run();
 
-    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-model/next"), "machine-launch-model");
+    const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-model/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-model");
     const body = await res.json() as Record<string, unknown>;
     expect(body.commandType).toBe("launch");
     expect(body.model).toBe("claude-opus-5-5");
@@ -2521,7 +2521,7 @@ describe("poll and ack endpoints", () => {
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
     ).bind("launch-cmd-model-2", "machine-launch-nomodel", "run all tests", "8248645256", "/home/dev/project", now).run();
-    const res2 = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-nomodel/next"), "machine-launch-nomodel");
+    const res2 = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-nomodel/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-nomodel");
     const body2 = await res2.json() as Record<string, unknown>;
     expect("model" in body2).toBe(false);
   });

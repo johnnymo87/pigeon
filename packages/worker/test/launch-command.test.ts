@@ -141,14 +141,12 @@ describe("parseLaunchMessage --backend", () => {
     });
   });
 
-  it("accepts the explicit default without making it special", () => {
-    expect(parseLaunchMessage("/launch devbox pigeon --backend opencode do it")).toEqual({
-      kind: "launch",
-      machineId: "devbox",
-      directory: "pigeon",
-      backend: "opencode",
-      prompt: "do it",
-    });
+  it("refuses --backend opencode with a retired reason", () => {
+    const res = parseLaunchMessage("/launch devbox pigeon --backend opencode do it");
+    expect(res).toMatchObject({ kind: "usage" });
+    if (res?.kind === "usage") {
+      expect(res.reason).toMatch(/opencode.*retired/i);
+    }
   });
 
   it("omits backend entirely when not asked for, so the wire shape is unchanged", () => {
@@ -181,11 +179,11 @@ describe("parseLaunchMessage --backend", () => {
   });
 
   it("takes both flags, in either order", () => {
-    expect(parseLaunchMessage("/launch devbox pigeon --tag fbm --backend opencode do it")).toMatchObject({
-      kind: "launch", tag: "fbm", backend: "opencode", prompt: "do it",
+    expect(parseLaunchMessage("/launch devbox pigeon --tag fbm --backend goose do it")).toMatchObject({
+      kind: "launch", tag: "fbm", backend: "goose", prompt: "do it",
     });
-    expect(parseLaunchMessage("/launch devbox pigeon --backend opencode --tag fbm do it")).toMatchObject({
-      kind: "launch", tag: "fbm", backend: "opencode", prompt: "do it",
+    expect(parseLaunchMessage("/launch devbox pigeon --backend goose --tag fbm do it")).toMatchObject({
+      kind: "launch", tag: "fbm", backend: "goose", prompt: "do it",
     });
   });
 
@@ -262,13 +260,13 @@ describe("parseLaunchMessage --model", () => {
       prompt: "fix it",
     });
     expect(
-      parseLaunchMessage("/launch macbook pigeon --backend opencode --model google-vertex-anthropic/claude-opus-5-5@default --tag fbm fix it"),
+      parseLaunchMessage("/launch macbook pigeon --backend goose --model claude-opus-5-5 --tag fbm fix it"),
     ).toEqual({
       kind: "launch",
       machineId: "macbook",
       directory: "pigeon",
-      backend: "opencode",
-      model: "google-vertex-anthropic/claude-opus-5-5@default",
+      backend: "goose",
+      model: "claude-opus-5-5",
       tag: "fbm",
       prompt: "fix it",
     });
@@ -295,10 +293,10 @@ describe("parseLaunchMessage --model", () => {
     });
   });
 
-  it("documents --model and example ids for both backends in the usage text", () => {
+  it("documents --model and example goose ids in the usage text", () => {
     expect(LAUNCH_USAGE_TEXT).toContain("--model <model>");
     expect(LAUNCH_USAGE_TEXT).toContain("gemini-4-neon");
     expect(LAUNCH_USAGE_TEXT).toContain("claude-opus-5-5");
-    expect(LAUNCH_USAGE_TEXT).toContain("provider/model");
+    expect(LAUNCH_USAGE_TEXT).not.toContain("provider/model");
   });
 });

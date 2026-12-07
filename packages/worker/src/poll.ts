@@ -16,10 +16,9 @@ export const BACKENDS_HEADER = "X-Pigeon-Backends";
 
 /**
  * What a launch means when nothing says otherwise. Applies to an ordinary
- * `/launch` (no `--backend`), and to what a pre-gate daemon is assumed to be
- * able to serve.
+ * `/launch` (no `--backend`).
  */
-const DEFAULT_BACKEND = "opencode";
+const DEFAULT_BACKEND = "goose";
 
 /**
  * A refusal costs one chat send, and the daemon sleeps ~5s between polls,
@@ -35,13 +34,14 @@ const MAX_REFUSALS_PER_POLL = 5;
  * Which backends the polling daemon says it can serve.
  *
  * An ABSENT header means a daemon that predates the gate, which could only ever
- * launch opencode -- so it is credited with exactly that. A PRESENT header is
- * taken literally, including when it lists nothing servable: the daemon's
- * `none` sentinel lands here as a token that matches no backend, which refuses
- * everything without this function needing to know the word exists.
+ * launch opencode -- it cannot launch goose, so it is credited with nothing
+ * servable. A PRESENT header is taken literally, including when it lists nothing
+ * servable: the daemon's `none` sentinel lands here as a token that matches no
+ * backend, which refuses everything without this function needing to know the
+ * word exists.
  */
 export function parseAdvertisedBackends(header: string | null): Set<string> {
-  if (header === null) return new Set([DEFAULT_BACKEND]);
+  if (header === null) return new Set();
   return new Set(
     header
       .split(",")
@@ -191,7 +191,7 @@ async function nextCommand(
     }
 
     // Corrupt metadata_json parses to {} and therefore lands here as the
-    // default, i.e. a corrupt row launches opencode rather than being refused.
+    // default, i.e. a corrupt row launches goose rather than being refused.
     // Accepted knowingly: the column is only writable by a holder of the API
     // key, and the alternative -- refusing on unparseable metadata -- would
     // turn a storage glitch into a dead command.
@@ -260,7 +260,7 @@ async function refuseUnservableLaunch(
   // upgrade a daemon whose config is merely missing a variable.
   const diagnosis = info.headerPresent
     ? `${info.machineId} does not have the ${info.required} backend configured.`
-    : `${info.machineId} is running a daemon that predates backend selection, so it can only launch ${DEFAULT_BACKEND}. Update it.`;
+    : `${info.machineId} is running a daemon that predates backend selection, so it cannot launch ${info.required}. Update it.`;
 
   const text = [
     `Cannot launch ${info.required} on ${info.machineId}.`,
