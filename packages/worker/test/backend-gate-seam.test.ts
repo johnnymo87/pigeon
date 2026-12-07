@@ -208,15 +208,14 @@ describe("backend capability gate, across the real wire", () => {
     expect(sent[0]).toContain("predates backend selection");
   });
 
-  it("serves an ordinary launch to a goose-only daemon, without echoing backend", async () => {
+  it("serves an ordinary launch to a goose-only daemon with backend: goose on the wire", async () => {
     await seedLaunch("cmd-plain", null);
 
     const poller = makePoller(advertisedBackends({ opencode: false, goose: true }));
     const msg = await poller.poll();
 
     expect(msg).not.toBeNull();
-    expect(msg).toMatchObject({ commandId: "cmd-plain", commandType: "launch" });
-    expect("backend" in (msg as unknown as Record<string, unknown>)).toBe(false);
+    expect(msg).toMatchObject({ commandId: "cmd-plain", commandType: "launch", backend: "goose" });
   });
 
   /**

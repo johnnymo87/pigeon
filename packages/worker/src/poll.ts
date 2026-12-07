@@ -201,9 +201,12 @@ async function nextCommand(
     const required = (parseMetadata(result.metadataJson).backend ?? DEFAULT_BACKEND).trim().toLowerCase();
     if (advertised.has(required)) {
       const body = buildCommandBody(result);
-      // Echoed back only when explicitly asked for, so an ordinary launch's
-      // wire shape is byte-identical to what it was before the gate existed.
-      if (parseMetadata(result.metadataJson).backend) body.backend = required;
+      // Always tell the daemon which backend passed the gate (every daemon that
+      // passes sent X-Pigeon-Backends and therefore understands `body.backend`,
+      // since pre-gate daemons advertise nothing). Otherwise a daemon whose
+      // local default is still opencode would pass a goose gate and launch
+      // opencode.
+      body.backend = required;
       return Response.json(body);
     }
 
