@@ -194,20 +194,28 @@ describe("backend capability gate, across the real wire", () => {
     expect(sent[0]).toContain("predates backend selection");
   });
 
-  it("serves an ordinary launch to a pre-gate daemon, unchanged", async () => {
-    await seedLaunch("cmd-plain", null);
+  it("refuses an ordinary launch to a pre-gate daemon, since bare /launch now requires goose", async () => {
+    const sent: string[] = [];
+    interceptSlack(sent, { code: 200, body: { ok: true, ts: "1700000000.000100", channel: "C1" } });
+    await seedLaunch("cmd-plain-legacy", null);
 
     const res = await SELF.fetch(`${WORKER_URL}/machines/${MACHINE}/next`, {
       headers: { Authorization: "Bearer test-api-key" },
     });
 
-    expect(res.status).toBe(200);
-    const body = await res.json() as Record<string, unknown>;
-    expect(body.commandType).toBe("launch");
-    // The wire shape of an untagged, un-backended launch must be byte-identical
-    // to what it was before the gate existed, or every deployed daemon is a
-    // skew case.
-    expect("backend" in body).toBe(false);
+    expect(res.status).toBe(204);
+    expect(await statusOf("cmd-plain-legacy")).toBe("acked");
+    expect(sent[0]).toContain("predates backend selection");
+  });
+
+  it("serves an ordinary launch to a goose-only daemon with backend: goose on the wire", async () => {
+    await seedLaunch("cmd-plain", null);
+
+    const poller = makePoller(advertisedBackends({ opencode: false, goose: true }));
+    const msg = await poller.poll();
+
+    expect(msg).not.toBeNull();
+    expect(msg).toMatchObject({ commandId: "cmd-plain", commandType: "launch", backend: "goose" });
   });
 
   /**
@@ -224,7 +232,7 @@ describe("backend capability gate, across the real wire", () => {
     expect(await poller.poll()).toBeNull();
     expect(await statusOf("cmd-none")).toBe("acked");
     // Not the legacy wording: the daemon spoke, it just had nothing to offer.
-    expect(sent[0]).toContain("does not have the opencode backend configured");
+    expect(sent[0]).toContain("does not have the goose backend configured");
   });
 
   /**
@@ -310,11 +318,11 @@ describe("backend capability gate, across the real wire", () => {
     const sent: string[] = [];
     interceptSlack(sent, { code: 200, body: { ok: true, ts: "1700000000.000100", channel: "C1" } });
     for (let i = 0; i < 3; i++) {
-      await seedLaunch(`cmd-burst-${i}`, JSON.stringify({ backend: "goose" }));
+      await seedLaunch(`cmd-burst-${i}`, JSON.stringify({ backend: "opencode" }));
     }
     await seedLaunch("cmd-burst-real", null);
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: false }));
+    const poller = makePoller(advertisedBackends({ opencode: false, goose: true }));
     const msg = await poller.poll();
 
     // The ordinary launch behind the burst is served in the SAME poll.

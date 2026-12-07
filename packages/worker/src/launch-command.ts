@@ -63,15 +63,13 @@ export const LAUNCH_USAGE_TEXT = [
   "/launch <machine> <dir> [--tag <tag>] [--backend <backend>] [--model <model>] <prompt>",
   "",
   "<dir> may be a bare project name (pigeon), a ~ path, or an absolute path.",
-  "--tag records what the session is FOR, for session-tags cost attribution",
-  "(opencode and goose alike); it is one word of letters, digits, . _ - : /",
+  "--tag records what the session is FOR, for session-tags cost attribution;",
+  "it is one word of letters, digits, . _ - : /",
   'that may not start with "auto:".',
-  "--backend picks the agent: opencode or goose. Without it, the machine's",
-  "configured default (goose on devbox and macbook, opencode on cloudbox).",
+  "--backend is optional; goose is the only supported backend (the default).",
   "--model picks the session's starting model instead of the machine's",
   "default. goose takes a bare id: gemini-4-neon, claude-opus-5-5,",
-  "claude-fable-5-2, gemini-3.8-flash. opencode takes provider/model:",
-  "google-vertex-anthropic/claude-opus-5-5@default. A goose session launched",
+  "claude-fable-5-2, gemini-3.8-flash. A goose session launched",
   "with --model claude-opus-5-5 or gemini-4-neon is pinned to it, so the",
   "fleet model switch does not move it. A typo shows up as the first turn's error.",
   "Flags come after <dir> and before the prompt, in any order.",
@@ -98,7 +96,7 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/;
  * the same check as the capability gate in poll.ts: that one asks whether a
  * PARTICULAR machine can serve a real backend, which this cannot know.
  */
-const KNOWN_BACKENDS = new Set(["opencode", "goose"]);
+const KNOWN_BACKENDS = new Set(["goose"]);
 
 /**
  * Every Unicode dash punctuation (\p{Pd} — which covers hyphen-minus, the en and
@@ -179,6 +177,9 @@ export function parseLaunchMessage(text: string): LaunchCommand | null {
     } else {
       if (backend !== undefined) return { kind: "usage", reason: `${BACKEND_FLAG} was given twice.` };
       const normalised = value.toLowerCase();
+      if (normalised === "opencode") {
+        return { kind: "usage", reason: 'The "opencode" backend has been retired; use goose (or omit --backend).' };
+      }
       if (!KNOWN_BACKENDS.has(normalised)) {
         return { kind: "usage", reason: `Unknown backend "${value}".` };
       }
