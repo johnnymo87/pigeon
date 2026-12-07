@@ -72,16 +72,13 @@ export interface DaemonConfig {
   gooseAcpToken?: string;
   /**
    * The backend a human `/launch` without `--backend` starts on this machine
-   * (`PIGEON_LAUNCH_DEFAULT_BACKEND`: opencode | goose; unset or empty means
-   * opencode). Daemon-side on purpose (workstation-6w7i.11): the worker gates an
-   * unnamed launch on opencode, which every daemon serves, and this daemon then
-   * refuses in chat if it cannot serve its own default; it never falls back to
-   * the other backend. An explicit `--backend` always wins, so `--backend
-   * opencode` is the per-launch rollback. Any other value throws at startup.
+   * (`PIGEON_LAUNCH_DEFAULT_BACKEND`: goose; unset or empty means goose;
+   * opencode was retired in workstation-i0hi.11). Any other value throws at
+   * startup.
    * Human `/launch` only: `swarm_launch` (remote launch) launches Goose sessions via
    * `honk launch` and does not read this (workstation-i0hi.9).
    */
-  launchDefaultBackend: "opencode" | "goose";
+  launchDefaultBackend: "goose";
   /**
    * Chat user id allowed to bank a message for a pull-mode session
    * (`PIGEON_PULL_ALLOWED_USER_IDS`, comma separated). EMPTY MEANS NOBODY: a pull
@@ -166,11 +163,10 @@ export function parseMachineList(value: string | undefined, self: string | undef
   return [...new Set(ids)].sort();
 }
 
-export function parseLaunchDefaultBackend(raw: string | undefined): "opencode" | "goose" {
+export function parseLaunchDefaultBackend(raw: string | undefined): "goose" {
   const v = raw?.trim() ?? "";
-  if (v === "") return "opencode";
-  if (v === "opencode" || v === "goose") return v;
-  throw new Error(`Invalid PIGEON_LAUNCH_DEFAULT_BACKEND: ${JSON.stringify(raw)} (expected opencode or goose)`);
+  if (v === "" || v === "goose") return "goose";
+  throw new Error(`Invalid PIGEON_LAUNCH_DEFAULT_BACKEND: ${JSON.stringify(raw)} (expected goose; opencode has been retired)`);
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): DaemonConfig {

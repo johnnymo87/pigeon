@@ -144,12 +144,12 @@ describe("backend capability gate, across the real wire", () => {
     }
   });
 
-  it("refuses a goose launch to a daemon advertising only opencode, and tells the human", async () => {
+  it("refuses a goose launch to a daemon advertising nothing, and tells the human", async () => {
     const sent: string[] = [];
     interceptSlack(sent, { code: 200, body: { ok: true, ts: "1700000000.000100", channel: "C1" } });
     await seedLaunch("cmd-refuse", JSON.stringify({ backend: "goose" }));
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: false }));
+    const poller = makePoller(advertisedBackends({ goose: false }));
     const msg = await poller.poll();
 
     // The daemon must never be handed a command it cannot serve.
@@ -166,7 +166,7 @@ describe("backend capability gate, across the real wire", () => {
   it("delivers a goose launch to a daemon that advertises goose", async () => {
     await seedLaunch("cmd-allow", JSON.stringify({ backend: "goose" }));
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: true }));
+    const poller = makePoller(advertisedBackends({ goose: true }));
     const msg = await poller.poll();
 
     expect(msg).not.toBeNull();
@@ -211,7 +211,7 @@ describe("backend capability gate, across the real wire", () => {
   it("serves an ordinary launch to a goose-only daemon with backend: goose on the wire", async () => {
     await seedLaunch("cmd-plain", null);
 
-    const poller = makePoller(advertisedBackends({ opencode: false, goose: true }));
+    const poller = makePoller(advertisedBackends({ goose: true }));
     const msg = await poller.poll();
 
     expect(msg).not.toBeNull();
@@ -219,7 +219,7 @@ describe("backend capability gate, across the real wire", () => {
   });
 
   /**
-   * A daemon with neither backend configured. Its header is non-empty by
+   * A daemon with no launchable backend configured. Its header is non-empty by
    * construction (the `none` sentinel), so this cannot be confused with the
    * legacy case above -- which is the entire reason the sentinel exists.
    */
@@ -228,7 +228,7 @@ describe("backend capability gate, across the real wire", () => {
     interceptSlack(sent, { code: 200, body: { ok: true, ts: "1700000000.000100", channel: "C1" } });
     await seedLaunch("cmd-none", null);
 
-    const poller = makePoller(advertisedBackends({ opencode: false, goose: false }));
+    const poller = makePoller(advertisedBackends({ goose: false }));
     expect(await poller.poll()).toBeNull();
     expect(await statusOf("cmd-none")).toBe("acked");
     // Not the legacy wording: the daemon spoke, it just had nothing to offer.
@@ -246,7 +246,7 @@ describe("backend capability gate, across the real wire", () => {
     interceptSlack(sent, { code: 429, body: { ok: false, error: "ratelimited" }, headers: { "retry-after": "5" } });
     await seedLaunch("cmd-transient", JSON.stringify({ backend: "goose" }));
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: false }));
+    const poller = makePoller(advertisedBackends({ goose: false }));
     expect(await poller.poll()).toBeNull();
     expect(await statusOf("cmd-transient")).toBe("leased");
   });
@@ -260,7 +260,7 @@ describe("backend capability gate, across the real wire", () => {
     interceptSlack(sent, { code: 200, body: { ok: false, error: "invalid_blocks" } });
     await seedLaunch("cmd-permanent", JSON.stringify({ backend: "goose" }));
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: false }));
+    const poller = makePoller(advertisedBackends({ goose: false }));
     expect(await poller.poll()).toBeNull();
     expect(await statusOf("cmd-permanent")).toBe("acked");
   });
@@ -276,7 +276,7 @@ describe("backend capability gate, across the real wire", () => {
     await seedLaunch("cmd-numeric", JSON.stringify({ backend: "goose" }), "-1001234567890");
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: false }));
+    const poller = makePoller(advertisedBackends({ goose: false }));
     expect(await poller.poll()).toBeNull();
 
     expect(await statusOf("cmd-numeric")).toBe("acked");
@@ -302,7 +302,7 @@ describe("backend capability gate, across the real wire", () => {
     const row = await env.DB.prepare("SELECT handle FROM slack_conversations WHERE channel_id = 'CTHREADGATE'").first<{ handle: number }>();
     await env.DB.prepare("UPDATE commands SET message_thread_id = ? WHERE command_id = 'cmd-thread'").bind(row!.handle).run();
 
-    const poller = makePoller(advertisedBackends({ opencode: true, goose: false }));
+    const poller = makePoller(advertisedBackends({ goose: false }));
     expect(await poller.poll()).toBeNull();
     expect(await statusOf("cmd-thread")).toBe("acked");
     expect(channels).toEqual(["CTHREADGATE"]);
@@ -322,7 +322,7 @@ describe("backend capability gate, across the real wire", () => {
     }
     await seedLaunch("cmd-burst-real", null);
 
-    const poller = makePoller(advertisedBackends({ opencode: false, goose: true }));
+    const poller = makePoller(advertisedBackends({ goose: true }));
     const msg = await poller.poll();
 
     // The ordinary launch behind the burst is served in the SAME poll.

@@ -45,7 +45,7 @@ import { DeliveryWatchdog } from "./swarm/delivery-watchdog";
 import { makeWatchdogResolveClients } from "./swarm/watchdog-client-resolver";
 import { SessionDirectoryRegistry } from "./swarm/registry";
 import { ingestWorkerCommand } from "./worker/command-ingest";
-import { autoAttach, ingestLaunchCommand, INHERIT_WHICH_TIMEOUT_MS } from "./worker/launch-ingest";
+import { autoAttach, INHERIT_WHICH_TIMEOUT_MS } from "./worker/launch-ingest";
 import { ingestKillCommand } from "./worker/kill-ingest";
 import { ingestInterruptCommand } from "./worker/interrupt-ingest";
 import { ingestCompactCommand } from "./worker/compact-ingest";
@@ -219,23 +219,6 @@ const clientFactory = ingressRouter
  * `undefined` here only makes them log "not routable" and go quiet, and a
  * silent non-answer is exactly what the honest replies exist to avoid.
  */
-/**
- * Clients for session CREATION on a launch, before any session id exists:
- * the pool's healthy serves, serve-0 (OPENCODE_URL) first so an ordinary launch
- * creates where it always has, then the others as failover. Empty when there is
- * no pool, which keeps the single-serve path.
- */
-const launchCreateClients = (): OpencodeClient[] => {
-  if (!ingressRouter || !clientFactory) return [];
-  const endpoints = ingressRouter.healthyEndpoints(Date.now());
-  const legacy = opencodeClient ? config.opencodeUrl?.replace(/\/$/, "") : undefined;
-  const ordered = [
-    ...endpoints.filter((e) => e.replace(/\/$/, "") === legacy),
-    ...endpoints.filter((e) => e.replace(/\/$/, "") !== legacy),
-  ];
-  return ordered.map((e) => clientFactory.forEndpoint(e));
-};
-
 const clientForSession = makeClientForSession({
   getSession: (sessionId) => storage.sessions.get(sessionId) ?? undefined,
   clientFactory,
@@ -367,15 +350,8 @@ const gooseRunners = config.gooseAcpUrl
  * long as the launch path did not exist.
  */
 const canLaunchGoose = Boolean(gooseRunners && config.gooseAcpUrl);
-if (config.launchDefaultBackend !== "opencode") {
-  // Said once at startup, so a machine whose unnamed /launch is not opencode is
-  // visible in the journal (workstation-6w7i.11); loud if it cannot be served.
-  const msg = `[pigeon-daemon] /launch default backend on this machine: ${config.launchDefaultBackend}`;
-  if (config.launchDefaultBackend === "goose" && !canLaunchGoose) {
-    console.error(`${msg} -- but goose is not configured here, so every unnamed /launch will be refused`);
-  } else {
-    console.log(msg);
-  }
+if (!canLaunchGoose) {
+  console.error("[pigeon-daemon] goose is not configured here, so every /launch will be refused");
 }
 
 /**
@@ -689,7 +665,6 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
         // DRIVEN. The launch path exists now, so the honest answer is the
         // configuration.
         backends: advertisedBackends({
-          opencode: Boolean(opencodeClient),
           goose: canLaunchGoose,
         }),
         relayHeaderFn: () =>
@@ -794,7 +769,6 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
           // Same capabilities as the advertisement above, so what this daemon
           // claims and what it does cannot disagree.
           const servable = checkLaunchServable(msg.backend, {
-            opencode: Boolean(opencodeClient),
             goose: canLaunchGoose,
           }, config.launchDefaultBackend);
           if (!servable.ok) {
@@ -848,7 +822,7 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
 
           // Unreachable for a correctly-wired daemon: checkLaunchServable has
           // already refused every backend this daemon cannot launch, and the
-          // branches above handle the ones it can.
+          // branch above handles the only one it can (goose).
           //
           // THROWS rather than returns, and the difference is the whole point.
           // A clean return reads as success to the poller, which then acks --
@@ -857,45 +831,7 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
           // the ack, so the command retries and the failure is visible. If a
           // new servable backend is ever added to checkLaunchServable without a
           // branch here, this is what says so.
-          if (servable.backend !== "opencode" || !opencodeClient) {
-            throw new Error(`onLaunch has no branch for servable backend ${servable.backend}`);
-          }
-
-          await ingestLaunchCommand({
-            commandId: msg.commandId,
-            directory: msg.directory,
-            prompt: msg.prompt,
-            chatId: msg.chatId,
-            machineId: config.machineId,
-            opencodeClient,
-            // Run the agent loop on the serve pigeon HRW-assigns:
-            // clientForSession resolves (and places) the owner. Unconfigured
-            // pool => clientForSession returns the serve-0 client.
-            resolveOwnerClient: clientForSession,
-            // Create on a healthy pool serve, failing over once (serve-0 first).
-            createClients: launchCreateClients,
-            // /launch --tag: bookkeeping applied AFTER the session is prompted,
-            // and resolved per command so installing oc-tags does not also
-            // require restarting the daemon.
-            ...(msg.tag !== undefined ? { tag: msg.tag } : {}),
-            // Tag inheritance from the /launch's topic or swipe-reply session.
-            // Its `oc-tags which` gets the short budget; the `set` that may
-            // follow uses the ordinary runner.
-            ...(msg.inheritFromSessionId !== undefined ? { inheritFromSessionId: msg.inheritFromSessionId } : {}),
-            // /launch --model: validated against this serve's providers before
-            // anything is created, then sent with the first prompt.
-            ...(msg.model !== undefined ? { model: msg.model } : {}),
-            // Maps a goose context session to goose:<native>, and spots a
-            // stall-watch coordinator so its program is inherited instead.
-            sessions: storage.sessions,
-            runOcTags: resolveRunOcTags(),
-            runOcTagsWhich: resolveRunOcTags(INHERIT_WHICH_TIMEOUT_MS),
-            // The session registers (and warms its tag cache) before the tag is
-            // written, so without this its FIRST notification would show no tag
-            // right after the chat said the tag had been applied.
-            onTagged: (sessionId: string) => tagResolver.refreshNow(sessionId),
-            sendChatReply: reply,
-          });
+          throw new Error(`onLaunch has no branch for servable backend ${servable.backend}`);
         },
         onKill: async (msg) => {
           if (await handleGooseControl("kill", msg)) return;

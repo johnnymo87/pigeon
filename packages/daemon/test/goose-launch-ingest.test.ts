@@ -523,7 +523,8 @@ describe("ingestGooseLaunchCommand --model", () => {
     expect(h.mintedCount()).toBe(0);
     expect(c.calls).toEqual([]);
     expect(h.prompted).toEqual([]);
-    expect(h.replies[0]).toContain("--backend opencode");
+    expect(h.replies[0]).toContain("bare model id");
+    expect(h.replies[0]).not.toContain("--backend opencode");
     h.storage.db.close();
   });
 

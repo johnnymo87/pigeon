@@ -198,8 +198,8 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   if (input.model !== undefined && input.model.includes("/")) {
     await sendChatReply(
       chatId,
-      `Did not launch${machineLabel}: ${input.model} is an opencode model (provider/model). ` +
-        "goose takes a bare id such as gemini-4-neon or claude-opus-5-5; for opencode add --backend opencode.",
+      `Did not launch${machineLabel}: ${input.model} looks like a provider/model id. ` +
+        "goose takes a bare model id such as gemini-4-neon or claude-opus-5-5.",
     );
     return;
   }
