@@ -23,7 +23,7 @@ import { coordinatorProgram, isSwarmReachableGooseRow } from "./coordinators";
 import { notifySenderOfFailure } from "./notify-sender";
 import { formatRelayFailureNotice, isReasonCode } from "./relay-notice";
 import { formatWakePayloadAlert, isSuppressedFromRecovery } from "./delivery-policy";
-import type { Locality } from "../routing/locality";
+import type { Locality } from "./locality";
 
 const SENDER_ID = /^(ses|gse)_[A-Za-z0-9_-]{8,128}$/;
 const MACHINE_ID = /^[A-Za-z0-9_-]{1,64}$/;

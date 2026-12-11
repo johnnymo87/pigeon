@@ -11,13 +11,11 @@ Use this file as the quickstart and table of contents for agent-facing docs.
 - Run all typechecks: `npm run typecheck`
 - Worker package path: `packages/worker`
 - Daemon package path: `packages/daemon`
-- OpenCode plugin package path: `packages/opencode-plugin`
 - Worker health (deployed): `curl https://ccr-router.jonathan-mohrbacher.workers.dev/health`
 - Daemon health (local): `curl http://127.0.0.1:4731/health` (anonymous by design)
-- OpenCode serve health (local): `curl http://127.0.0.1:4096/global/health`
 - Swarm route exists (local): `curl -s -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat /run/secrets/pigeon_daemon_auth_token)" http://127.0.0.1:4731/swarm/send -d '{}'` → expect `{"error":"from is required"}` (NOT 404)
 - Deploy worker: `npm run --workspace @pigeon/worker deploy`
-- Deploy daemon/plugin: `scripts/deploy-daemon.sh` on each machine (pull, `npm install` under the daemon's own node, restart, poll `/health`; `--dry-run` first). Never a bare `npm install` for a deploy: `better-sqlite3` is native and must match the service's node. See [cross-device-deployment](.agents/skills/cross-device-deployment/SKILL.md).
+- Deploy daemon: `scripts/deploy-daemon.sh` on each machine (pull, `npm install` under the daemon's own node, restart, poll `/health`; `--dry-run` first). Never a bare `npm install` for a deploy: `better-sqlite3` is native and must match the service's node. See [cross-device-deployment](.agents/skills/cross-device-deployment/SKILL.md).
 - **D1 is on the Workers Free plan: 100k rows written a day, then every D1 call errors until 00:00 UTC.** Check a day with `npx wrangler d1 info pigeon-router` (`rows_written_24h`) and attribute it with `npx wrangler d1 insights pigeon-router --sort-by writes --timePeriod 1d`. Each index on a table adds a row written per insert. The poll heartbeat is throttled for this reason (`pigeon-wl7a`): `touchMachine` rewrites `machines.last_poll_at` only when it is 30s old, and a machine counts as offline after 90s (`packages/worker/src/machine-liveness.ts`, which states the rule tying the two together). Plan bulk deletes (a purge) against that cap.
 
 ### Heavy commands and your serve's memory cgroup
@@ -121,10 +119,11 @@ pigeon, move the work into a worktree; do **not** reset, stash or clean the root
 
 ## Architecture
 
-Pigeon is a chat bot that routes commands to machines running opencode. The chat is Slack on all
-three machines (devbox, cloudbox, macbook): one personal Slack workspace per machine, one channel
-per session. Slack is the only transport; Telegram was deleted (`pigeon-4ogz.13`) and there is no way
-back to it.
+Pigeon is a chat bot that routes commands to machines running Goose (OpenCode was retired in
+`workstation-i0hi.15`: `packages/opencode-plugin`, `opencode-client.ts`, `opencode-direct/`, and
+serve-pool `routing/` were deleted). The chat is Slack on all three machines (devbox, cloudbox,
+macbook): one personal Slack workspace per machine, one channel per session. Slack is the only
+transport; Telegram was deleted (`pigeon-4ogz.13`) and there is no way back to it.
 
 ```
 Slack events/commands/interactivity ─→ POST /slack/<machine>/{events,commands,interactivity} ─┐
@@ -135,10 +134,10 @@ Slack events/commands/interactivity ─→ POST /slack/<machine>/{events,command
                                     Daemon acks:   POST /commands/:id/ack
                                     Daemon sends:  POST /notifications/send   (→ Slack)
                                                                                        ↓
-                                                                                 Plugin → OpenCode
+                                                                                 honkd / Goose ACP
 ```
 
-Messages flow: Slack → Worker (Cloudflare) → D1 ← Daemon (polls every 5s) → opencode serve.
+Messages flow: Slack → Worker (Cloudflare) → D1 ← Daemon (polls every 5s) → honkd / Goose ACP.
 
 **Which workspace a machine is in.** The worker decides, not the daemon: a machine can post exactly
 when the worker holds a `SLACK_WORKSPACE_<MACHINE>` secret for it (machine id upper-cased, `-`
@@ -656,31 +655,14 @@ Health check URLs are listed in the Quickstart section above.
 - [daemon-cutover-burnin](.agents/skills/daemon-cutover-burnin/SKILL.md)
   - Use for systemd cutover/revert steps and production stabilization checks.
 
-### OpenCode Plugin
-
-- [opencode-plugin-architecture](.agents/skills/opencode-plugin-architecture/SKILL.md)
-  - Use for plugin event lifecycle, session state, and daemon contract understanding.
-- [opencode-plugin-development](.agents/skills/opencode-plugin-development/SKILL.md)
-  - Use when changing plugin handlers, tests, or daemon payload fields.
-- [opencode-plugin-deployment](.agents/skills/opencode-plugin-deployment/SKILL.md)
-  - Use when deploying or updating the OpenCode plugin on devbox or via Nix.
-
 ### Swarm IPC
 
 - [swarm-architecture](.agents/skills/swarm-architecture/SKILL.md)
-  - Use for swarm tables, routes, the per-target arbiter, the session→directory registry, and the wire envelope.
+  - Use for swarm tables, routes, the per-target arbiter, and the wire envelope.
 - [swarm-development](.agents/skills/swarm-development/SKILL.md)
-  - Use when adding swarm features (kinds, channels, plugin tools, schema changes) with TDD.
+  - Use when adding swarm features (kinds, channels, schema changes) with TDD.
 - [swarm-operations](.agents/skills/swarm-operations/SKILL.md)
   - Use for swarm health checks, inspecting messages, debugging stuck deliveries, and reading the arbiter log.
-
-### Serve Pool / Routing Registry
-
-- [serve-pool-registry](.agents/skills/serve-pool-registry/SKILL.md)
-  - **Read before spawning ANY `opencode serve`** (directly, from a script, or
-    transitively via a test harness) — your bash env carries a live pool identity.
-    Also for diagnosing a slot pointing at a dead port, stuck draining, or 500ing
-    every prompt.
 
 ### Cross-Cutting
 

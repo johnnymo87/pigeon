@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openStorageDb, type StorageDb } from "../src/storage/database";
 import { SwarmArbiter, type SessionOwner } from "../src/swarm/arbiter";
-import type { Locality } from "../src/routing/locality";
+import type { Locality } from "../src/swarm/locality";
 
 // pigeon-k0qn.2: the arbiter decides locality BEFORE building a delivery client,
 // so a target owned by another machine fails at once with an owner-naming notice

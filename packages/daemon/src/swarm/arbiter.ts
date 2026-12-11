@@ -17,8 +17,7 @@ export interface ArbiterClient {
 import { renderEnvelope, PermanentDeliveryError } from "./envelope";
 import { GOOSE_BACKEND_KIND } from "../goose/backend-kind";
 import type { VerifyFamily } from "./verify-family";
-import { isOpencodeRoutable } from "../routing/opencode-routable";
-import type { Locality } from "../routing/locality";
+import type { Locality } from "./locality";
 import { directoryMissing } from "./directory-check";
 import type { RelayMessageBody, RelaySendAnswer } from "../worker/relay-client";
 import { formatRelayRefusalReason } from "./relay-notice";
@@ -187,8 +186,8 @@ export function formatRemoteTargetReason(
 
 export interface ArbiterOptions {
   storage: StorageDb;
-  clientForSession: (sessionId: string) => ArbiterClient | undefined;   // replaces opencodeClient
-  directoryForSession: (sessionId: string) => Promise<string | undefined>; // replaces registry
+  clientForSession?: (sessionId: string) => ArbiterClient | undefined;
+  directoryForSession?: (sessionId: string) => Promise<string | undefined>;
   /**
    * Working-directory preflight (pigeon-0ay7). Injected for testability, and
    * doubling as the escape hatch if serves ever stop sharing the daemon's
@@ -242,8 +241,8 @@ function backoffFor(attempts: number): number {
 
 export class SwarmArbiter {
   private readonly storage: StorageDb;
-  private readonly clientForSession: (sessionId: string) => ArbiterClient | undefined;
-  private readonly directoryForSession: (sessionId: string) => Promise<string | undefined>;
+  private readonly clientForSession: ((sessionId: string) => ArbiterClient | undefined) | undefined;
+  private readonly directoryForSession: ((sessionId: string) => Promise<string | undefined>) | undefined;
   private readonly directoryMissing: (dir: string) => boolean;
   private readonly localityOf: ((sessionId: string) => Promise<Locality>) | undefined;
   private readonly ownerOf:
@@ -683,19 +682,14 @@ export class SwarmArbiter {
           continue;
         }
 
-        const client = this.clientForSession(target);
+        const client = this.clientForSession?.(target);
         if (!client) {
-          // clientForSession also refuses sessions the opencode pool must not
-          // own (goose, or a registration with no backend). Naming those as a
-          // serve outage would send the sender hunting for one.
           const row = targetRow;
           throw new TargetUnavailableError(
-            row && !isOpencodeRoutable(row)
-              ? `target ${target} not routable: it has no opencode backend (backend_kind=${row.backendKind ?? "none"})`
-              : `target ${target} not routable: no healthy serve available`,
+            `target ${target} not routable: it has no goose backend (backend_kind=${row?.backendKind ?? "none"})`,
           );
         }
-        const directory = await this.directoryForSession(target);
+        const directory = await this.directoryForSession?.(target);
         if (!directory) {
           throw new TargetUnavailableError(`target ${target} not resolvable: directory lookup returned empty`);
         }

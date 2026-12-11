@@ -10,13 +10,6 @@ import {
   HUMAN_REPLY_SOURCE,
   LEGACY_HUMAN_REPLY_SOURCE,
 } from "../src/storage/types";
-import {
-  OPENCODE_DIRECT_PROTOCOL_VERSION,
-  OpencodeDirectMessageType,
-  ACCEPTED_SOURCES,
-  OpencodeDirectSource,
-  isExecuteCommandEnvelope,
-} from "../src/opencode-direct/contracts";
 
 /**
  * pigeon-4ogz.14: the human-reply pull source was renamed "telegram-reply" ->
@@ -177,34 +170,5 @@ describe("human-reply source rename (pigeon-4ogz.14)", () => {
     const res = await app(new Request("http://localhost/pull/pending?session=ses_nope"));
     const body = (await res.json()) as { by_source: Record<string, number> };
     expect(body.by_source).toEqual({ "chat-reply": 0, swarm: 0 });
-  });
-
-  describe("opencode-direct execute envelope", () => {
-    const base = {
-      type: OpencodeDirectMessageType.Execute,
-      version: OPENCODE_DIRECT_PROTOCOL_VERSION,
-      requestId: "req-1",
-      commandId: "cmd-1",
-      sessionId: "sess-1",
-      command: "echo hi",
-      issuedAt: 1,
-    };
-
-    it("accepts the new and the legacy source names", () => {
-      // The plugin validates with this function and loads only at a serve
-      // restart, so it must accept the new names before any daemon sends them.
-      for (const source of ["chat-reply", "chat-callback", "telegram-reply", "telegram-callback", "manual"]) {
-        expect(isExecuteCommandEnvelope({ ...base, source })).toBe(true);
-      }
-      expect(isExecuteCommandEnvelope({ ...base, source: "slack-reply" })).toBe(false);
-    });
-
-    it("SENDS the neutral names (pigeon-4ogz.33) and still accepts the legacy ones", () => {
-      expect(OpencodeDirectSource.ChatReply).toBe("chat-reply");
-      expect(OpencodeDirectSource.ChatCallback).toBe("chat-callback");
-      // A daemon older than pigeon-4ogz.33 still sends these to this plugin.
-      expect(ACCEPTED_SOURCES.has("telegram-reply")).toBe(true);
-      expect(ACCEPTED_SOURCES.has("telegram-callback")).toBe(true);
-    });
   });
 });

@@ -126,11 +126,6 @@ describe("executeGooseKill", () => {
             events.push(`sessions.delete:${id}`);
           }),
         },
-        assignments: {
-          delete: vi.fn((id: string) => {
-            events.push(`assignments.delete:${id}`);
-          }),
-        },
       },
       gooseRunners: {
         get: vi.fn((_sess: SessionRecord) => {
@@ -174,7 +169,6 @@ describe("executeGooseKill", () => {
       "cancel",
       "gooseRunners.drop:gse_123",
       "sessions.delete:gse_123",
-      "assignments.delete:gse_123",
       expect.stringMatching(/^reply:/),
       "poller.unregisterSession:gse_123",
     ]);
@@ -278,7 +272,6 @@ describe("executeGooseKill", () => {
     expect(events).toContain("sessions.get:unknown_sess");
     expect(events).toContain("gooseRunners.drop:unknown_sess");
     expect(events).toContain("sessions.delete:unknown_sess");
-    expect(events).toContain("assignments.delete:unknown_sess");
     expect(events).toContain("poller.unregisterSession:unknown_sess");
     expect(deps.reply).toHaveBeenCalledWith(
       "Session closed. Could not send cancel; the turn may still be running; pigeon has stopped tracking the session.",
@@ -298,7 +291,6 @@ describe("executeGooseKill", () => {
     );
     expect(events).toContain("gooseRunners.drop:gse_123");
     expect(events).toContain("sessions.delete:gse_123");
-    expect(events).toContain("assignments.delete:gse_123");
     expect(events).toContain("poller.unregisterSession:gse_123");
     expect(deps.reply).toHaveBeenCalled();
     warnSpy.mockRestore();
@@ -319,7 +311,6 @@ describe("executeGooseKill", () => {
     );
     expect(events).toContain("gooseRunners.drop:gse_123");
     expect(events).toContain("sessions.delete:gse_123");
-    expect(events).toContain("assignments.delete:gse_123");
     expect(events).toContain("poller.unregisterSession:gse_123");
     expect(deps.reply).toHaveBeenCalled();
     warnSpy.mockRestore();
