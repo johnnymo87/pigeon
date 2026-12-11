@@ -169,7 +169,7 @@ export interface RunnerClient {
   activeRunId(sessionId: string): string | undefined;
   runOwnership?(sessionId: string): RunOwnership;
   runState?(sessionId: string): RunState;
-  cancel(sessionId: string): void;
+  cancel(sessionId: string, reason?: string): void;
   renameSession(sessionId: string, title: string): Promise<void>;
   close(): void;
 }
@@ -2255,7 +2255,7 @@ export class GooseSessionRunner {
    */
   private async finishTurn(
     turn: Turn,
-    receipt: { stopReason?: string; text?: string; honkReason?: string } | undefined,
+    receipt: { stopReason?: string; text?: string; honkReason?: string; cancelReason?: string } | undefined,
     err: unknown,
   ): Promise<void> {
     if (this.turn === turn) this.clearTurn();
@@ -2372,8 +2372,19 @@ export class GooseSessionRunner {
         message = message === "" || emptyReceipt ? detail : message.includes(detail) ? message : `${message}\n\n${detail}`;
       } else {
         const detail = honkReasonDetail(receipt?.stopReason, receipt?.honkReason);
+        const cancelReason =
+          receipt?.stopReason === "cancelled"
+          && typeof receipt?.cancelReason === "string"
+          && receipt.cancelReason.trim() !== ""
+            ? receipt.cancelReason.trim()
+            : undefined;
         if (detail !== undefined) {
           message = message === "" || emptyReceipt ? detail : `${message}\n\n${detail}`;
+        } else if (cancelReason !== undefined) {
+          message =
+            message === "" || emptyReceipt
+              ? `Turn cancelled (${cancelReason}).`
+              : `${message}\n\n(cancelled: ${cancelReason})`;
         } else if (message === "") {
           // A turn that ends with no assistant text is a real outcome (a pure tool
           // run, a refusal). Saying so beats an empty chat message, which the
@@ -2622,7 +2633,7 @@ export class GooseSessionRunner {
 
   private sendCancel(): "sent" | "failed" {
     try {
-      this.opts.client.cancel(this.backendSessionId);
+      this.opts.client.cancel(this.backendSessionId, "pigeon /kill");
       return "sent";
     } catch {
       return "failed";

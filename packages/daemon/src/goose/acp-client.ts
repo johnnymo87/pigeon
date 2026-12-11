@@ -74,6 +74,8 @@ export interface GooseReceipt {
   text?: string;
   /** Honk cancel reason from `_meta.honk.reason` when present. */
   honkReason?: string;
+  /** Caller-supplied cancel reason from `_meta.honk.cancel_reason` when present. */
+  cancelReason?: string;
   /** Patched goose 1.54 failed turn indicator from `_meta.goose.turnError`. */
   turnError?: { kind?: string; message?: string };
 }
@@ -1186,9 +1188,13 @@ export class GooseAcpClient {
         ownership: "unknown",
       });
     }
-    const honk = (res.result?._meta as { honk?: { text?: unknown; reason?: unknown } } | undefined)?.honk;
+    const honk = (res.result?._meta as { honk?: { text?: unknown; reason?: unknown; cancel_reason?: unknown } } | undefined)?.honk;
     const honkText = honk?.text;
     const honkReason = honk?.reason;
+    const cancelReason =
+      typeof honk?.cancel_reason === "string" && honk.cancel_reason.trim() !== ""
+        ? honk.cancel_reason.trim()
+        : undefined;
     const gooseTurnError = (res.result?._meta as { goose?: { turnError?: { kind?: unknown; message?: unknown } } } | undefined)?.goose?.turnError;
     const turnError = gooseTurnError && typeof gooseTurnError === "object"
       ? {
@@ -1202,6 +1208,7 @@ export class GooseAcpClient {
       usage: res.result?.usage,
       ...(typeof honkText === "string" ? { text: honkText } : {}),
       ...(typeof honkReason === "string" ? { honkReason } : {}),
+      ...(cancelReason ? { cancelReason } : {}),
       ...(turnError ? { turnError } : {}),
     };
   }
@@ -1248,8 +1255,13 @@ export class GooseAcpClient {
    * Sends a session/cancel notification frame to cancel an in-flight turn.
    * Throws if the client is not connected or closed, like call().
    */
-  cancel(sessionId: string): void {
-    this.notify("session/cancel", { sessionId });
+  cancel(sessionId: string, reason?: string): void {
+    const trimmed = typeof reason === "string" ? reason.trim() : "";
+    const params: Record<string, unknown> = { sessionId };
+    if (this.honk && trimmed !== "") {
+      params._meta = { honk: { reason: trimmed } };
+    }
+    this.notify("session/cancel", params);
   }
 
   /**
