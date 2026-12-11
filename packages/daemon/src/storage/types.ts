@@ -12,8 +12,9 @@ export const HUMAN_REPLY_SOURCE = "chat-reply";
 export const LEGACY_HUMAN_REPLY_SOURCE = "telegram-reply";
 export const DEFAULT_PULL_SOURCES: readonly string[] = [HUMAN_REPLY_SOURCE];
 /**
- * `swarm-remote` (pigeon-k0qn.6): also accept swarm messages relayed from another machine.
- * Meaningful only alongside `swarm`; `swarm` alone was a local-trust decision.
+ * `swarm-remote` (legacy, pigeon-k0qn.6): previously required alongside `swarm` to accept
+ * cross-machine relays; kept in the allowlist for compatibility after `pigeon-nlfe` opened
+ * relayed delivery to any locally swarm-reachable session.
  */
 export const ALLOWED_PULL_SOURCES = [HUMAN_REPLY_SOURCE, "swarm", "swarm-remote"] as const;
 export type PullSource = (typeof ALLOWED_PULL_SOURCES)[number];

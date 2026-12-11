@@ -3,7 +3,7 @@
  * program coordinators (pigeon-a0o8, docs/plans/2026-11-06-coordinator-discovery-design.md).
  *
  * One predicate for "reachable", shared by delivery (bank-or-insert), discovery
- * (`GET /swarm/goose-sessions`) and the relay receiver's coordinator rule, so what
+ * (`GET /swarm/goose-sessions`) and the relay receiver (`swarm/relay-receiver.ts`), so what
  * swarm_list shows cannot drift from what swarm_send does.
  */
 
