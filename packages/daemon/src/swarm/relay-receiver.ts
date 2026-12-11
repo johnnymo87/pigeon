@@ -19,7 +19,7 @@ import { isPullBackend } from "../adapters/goose-pull";
 import { GOOSE_BACKEND_KIND } from "../goose/backend-kind";
 import type { RelayAckItem } from "../worker/relay-client";
 import { bankOrInsertSwarmMessage } from "./bank-or-insert";
-import { coordinatorProgram, isSwarmReachableGooseRow } from "./coordinators";
+import { isSwarmReachableGooseRow } from "./coordinators";
 import { notifySenderOfFailure } from "./notify-sender";
 import { formatRelayFailureNotice, isReasonCode } from "./relay-notice";
 import { formatWakePayloadAlert, isSuppressedFromRecovery } from "./delivery-policy";
@@ -189,15 +189,19 @@ function receiveMessage(
       throw new Refusal("from_is_local", `${f.from} is a session on this machine`);
     }
 
-    // 5. `swarm` in pull_sources was a local-trust decision; remote senders need `swarm-remote`.
-    //    Except a stall-watch coordinator (pigeon-a0o8): it is the program's standing address,
-    //    so any session on a machine we accept relays from may reach it without the
-    //    coordinator having contacted that machine first.
+    // 5. Any registered session that is locally swarm-reachable accepts relayed mail from
+    //    machines in `acceptFrom` (pigeon-nlfe):
+    //      - goose-acp: pushable (has an endpoint) OR mailbox open (`swarm` in pull_sources)
+    //      - goose-pull: mailbox open (`swarm` in pull_sources)
+    //    Sessions that have not opted into swarm (no endpoint and no `swarm` in pull_sources,
+    //    or a pull session without `swarm`) stay closed with `no_mailbox`.
     const target = storage.sessions.get(to);
-    const openCoordinator = coordinatorProgram(target) !== null && isSwarmReachableGooseRow(target);
-    if (target && !openCoordinator && (isPullBackend(target) || target.backendKind === GOOSE_BACKEND_KIND)) {
-      if (!target.pullSources.includes("swarm") || !target.pullSources.includes("swarm-remote")) {
-        throw new Refusal("remote_not_accepted", `${to} does not accept swarm messages from other machines`);
+    if (target) {
+      if (target.backendKind === GOOSE_BACKEND_KIND && !isSwarmReachableGooseRow(target)) {
+        throw new Refusal("no_mailbox", `${to} has no swarm mailbox`);
+      }
+      if (isPullBackend(target) && !target.pullSources.includes("swarm")) {
+        throw new Refusal("no_mailbox", `${to} has no swarm mailbox`);
       }
     }
 

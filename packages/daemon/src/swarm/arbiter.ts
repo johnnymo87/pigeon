@@ -164,6 +164,7 @@ export function formatRemoteTargetReason(
   target: string,
   selfMachineId: string | undefined,
   owner: SessionOwner | null,
+  opts?: { relayEnabled?: boolean },
 ): string {
   const here = selfMachineId ? `this machine (${selfMachineId})` : "this machine";
   if (owner && selfMachineId && owner.machineId === selfMachineId) {
@@ -178,10 +179,10 @@ export function formatRemoteTargetReason(
     ? `; the worker has it registered to ${owner.machineId} ` +
       `(last active ${new Date(owner.lastSeen).toISOString()})`
     : "";
-  return (
-    `target ${target} is not on ${here}${where}. ` +
-    `Cross-machine swarm delivery is not supported`
-  );
+  const why = opts?.relayEnabled
+    ? "This sender or target id cannot be relayed across machines"
+    : `Cross-machine swarm sending is off on ${here} (check \`swarm_list remote: true\`)`;
+  return `target ${target} is not on ${here}${where}. ${why}`;
 }
 
 export interface ArbiterOptions {
@@ -653,7 +654,9 @@ export class SwarmArbiter {
                 ),
               );
             }
-            throw new RemoteTargetError(formatRemoteTargetReason(target, this.selfMachineId, owner));
+            throw new RemoteTargetError(
+              formatRemoteTargetReason(target, this.selfMachineId, owner, { relayEnabled: Boolean(this.relay) }),
+            );
           }
           if (locality === "unknown") {
             throw new TargetUnavailableError(
