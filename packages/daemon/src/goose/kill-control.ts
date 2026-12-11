@@ -9,9 +9,6 @@ export interface GooseKillDeps {
       get(id: string): SessionRecord | null | undefined;
       delete(id: string): void;
     };
-    assignments: {
-      delete(id: string): void;
-    };
     swarm?: StorageDb["swarm"];
     db?: StorageDb["db"];
   };
@@ -113,7 +110,6 @@ export async function executeGooseKill(sessionId: string, deps: GooseKillDeps): 
 
   dropGooseRunnerWithSwarmNotify(deps.storage, deps.gooseRunners, sessionId);
   deps.storage.sessions.delete(sessionId);
-  deps.storage.assignments.delete(sessionId);
 
   let replyText = pickKillReply(outcome, isHonk, isHonkKnown);
   if (droppedQueued > 0) {

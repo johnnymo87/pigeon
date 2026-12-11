@@ -12,7 +12,7 @@ import { RelayFailSender, relayFailBackoff } from "../src/swarm/relay-fail-sende
 import { RelayClient, relayPollHeader, type RelayMessageBody, type RelaySendAnswer } from "../src/worker/relay-client";
 import { Poller } from "../src/worker/poller";
 import { formatRelayFailureNotice } from "../src/swarm/relay-notice";
-import type { Locality } from "../src/routing/locality";
+import type { Locality } from "../src/swarm/locality";
 import { GOOSE_BACKEND_KIND } from "../src/goose/backend-kind";
 import { createMarkGooseRemoteReachable } from "../src/goose/remote-reachable";
 

@@ -5,20 +5,10 @@ import { GOOSE_BACKEND_KIND } from "../goose/backend-kind.js";
 import type { GooseSessionRunner } from "../goose/session-runner.js";
 import type { InjectedPromptsRepository } from "../storage/injected-prompts-repo";
 import type { CommandDeliveryAdapter, CommandDeliveryContext, CommandDeliveryResult } from "../adapters/types";
-import { DirectChannelAdapter } from "../adapters/direct-channel";
 import { GoosePullAdapter, bankedReplyMessage, isPullBackend } from "../adapters/goose-pull";
 import { NvimRpcAdapter } from "../adapters/nvim-rpc";
-import {
-  type OpencodeDirectExecuteResult,
-} from "../opencode-direct/adapter";
-import {
-  AckRejectReason,
-  OpencodeDirectSource,
-  type OpencodeDirectSource as OpencodeDirectSourceType,
-} from "../opencode-direct/contracts";
 import type { ExecuteMessage } from "./poller";
 import { formatQuestionWizardStep, displayName } from "../notification-service";
-import { reviveAndDeliver, type ReviveAndDeliverDeps } from "./revive-and-deliver";
 
 export interface WorkerCommandIngestOptions {
   /** Override adapter selection for testing */
@@ -35,16 +25,6 @@ export interface WorkerCommandIngestOptions {
    * than half-routable on a daemon that has no goose to talk to.
    */
   gooseRunnerFor?: (session: SessionRecord) => GooseSessionRunner;
-  /**
-   * Legacy test injection for direct-channel execution.
-   * If provided AND session matches direct-channel, wraps the function in an adapter.
-   * Prefer `createAdapter` for new code.
-   */
-  executeDirect?: (
-    session: SessionRecord,
-    msg: ExecuteMessage,
-    commandId: string,
-  ) => Promise<OpencodeDirectExecuteResult>;
   /** Worker base URL for fetching media from R2 (e.g. https://ccr-router.workers.dev) */
   workerUrl?: string;
   /** API key for authenticating media fetch requests to the worker */
@@ -61,17 +41,12 @@ export interface WorkerCommandIngestOptions {
    * place, so a tag on one and not the other would read as the tag changing.
    */
   tagLookup?: { get(sessionId: string): string | null };
-  /** OpenCode client for plugin-free fallback delivery on plugin death. */
-  opencodeClient?: ReviveAndDeliverDeps["opencodeClient"];
-  /** Send a reply to the chat (used for revive-on-reply error notifications). */
+  /** Send a reply to the chat (used for delivery error notifications). */
   sendChatReply?: (chatId: string, text: string) => Promise<void>;
   /** Unregister session worker-side when local session is deleted. */
   unregisterSession?: (sessionId: string) => Promise<unknown>;
-  /** Injected spawn for testing (passed through to reviveAndDeliver). */
-  spawn?: ReviveAndDeliverDeps["spawn"];
   /**
-   * Total wall-clock budget for retrying an *ambiguous* (plugin-alive-but-busy)
-   * delivery through the idempotent plugin before falling back to revive.
+   * Total wall-clock budget for retrying an *ambiguous* delivery.
    * Kept under the worker's 60s lease. Defaults to {@link DEFAULT_DELIVERY_BUDGET_MS}.
    */
   deliveryBudgetMs?: number;
@@ -111,14 +86,6 @@ export function formatDeliveryMeta(meta?: Record<string, unknown>): string {
   return parts.length > 0 ? ` ${parts.join(" ")}` : "";
 }
 
-function directSourceForMessage(msg: ExecuteMessage): OpencodeDirectSourceType {
-  const command = msg.command.trim();
-  if (QUESTION_OPTION_RE.test(command)) {
-    return OpencodeDirectSource.ChatCallback;
-  }
-  return OpencodeDirectSource.ChatReply;
-}
-
 /**
  * Exported for tests. Adapter selection is a dispatch decision with destructive
  * consequences when it goes wrong -- a goose session routed onto the opencode
@@ -143,14 +110,6 @@ export function selectAdapter(
   if (isPullBackend(session)) {
     if (!pull || pull.allowedSenderIds.size === 0) return null;
     return new GoosePullAdapter({ storage: pull.storage, allowedSenderIds: pull.allowedSenderIds });
-  }
-
-  if (
-    session.backendKind === "opencode-plugin-direct"
-    && session.backendEndpoint
-    && session.backendAuthToken
-  ) {
-    return new DirectChannelAdapter({ injectedPrompts });
   }
 
   // A goose session is only routable when the daemon was given a runner factory
@@ -672,33 +631,6 @@ async function ingestWorkerCommandInner(
     }
   }
 
-  // Legacy executeDirect support: wrap in an adapter shim for backward compat
-  if (
-    options.executeDirect
-    && session.backendKind === "opencode-plugin-direct"
-    && session.backendEndpoint
-    && session.backendAuthToken
-  ) {
-    const executeDirect = options.executeDirect;
-    const legacyAdapter: CommandDeliveryAdapter = {
-      name: "direct-channel-legacy",
-      async deliverCommand(sess, cmd, ctx) {
-        const direct = await executeDirect(sess, msg, ctx.commandId);
-        if (direct.ok) {
-          return { ok: true, meta: { attempts: direct.attempts, status: direct.status } };
-        }
-        const error =
-          direct.result?.errorMessage
-          || direct.error
-          || direct.ack?.message
-          || direct.ack?.rejectReason
-          || "OpenCode direct-channel execution failed";
-        return { ok: false, error, meta: { attempts: direct.attempts, status: direct.status } };
-      },
-    };
-    return deliverViaAdapter(legacyAdapter, session, msg, commandId, storage, options);
-  }
-
   const adapter = options.createAdapter
     ? options.createAdapter(session)
     : selectAdapter(session, storage.injectedPrompts, options.gooseRunnerFor, pullDeps(storage, options));
@@ -807,7 +739,7 @@ function classifyDeliveryFailure(
       return "definitely_not_delivered";
     }
   }
-  if (result.meta?.rejectReason === AckRejectReason.Unauthorized) {
+  if (result.meta?.rejectReason === "UNAUTHORIZED") {
     return "definitely_not_delivered";
   }
   return "terminal";
@@ -1412,108 +1344,9 @@ async function deliverViaAdapter(
   console.warn(`[command-ingest] delivery failed commandId=${commandId} adapter=${adapter.name} sessionId=${msg.sessionId} attempts=${attempts} error=${result.error}${formatDeliveryMeta(result.meta)}`);
 
   if (classifyFailures && isConnectionError(result)) {
-    // The plugin endpoint did not confirm delivery (connection refused, or a
-    // timeout where the plugin was alive but busy). We cannot tell whether the
-    // prompt was injected, so to guarantee at-least-once delivery we revive via
-    // opencode-serve directly. This may produce a duplicate when the original
-    // attempt did land — that is the accepted trade-off until Phase 2 adds an
-    // idempotency key. We must never drop the message.
-    // See docs/plans/2026-06-03-triple-injection-idempotency-design.md.
-    if (options.opencodeClient) {
-      const revived = await reviveAndDeliver(
-        storage,
-        msg.sessionId,
-        // The revive fallback talks to opencode-serve directly and has no file
-        // channel, so any attachment is lost here. Saying so inline matters more
-        // since W3: without it a caption-less photo arrives as the bare
-        // placeholder text, describing a file the session never received.
-        msg.media
-          ? `${msg.command}\n\n(A file was attached but could not be delivered. Please send it again.)`
-          : msg.command,
-        {
-          opencodeClient: options.opencodeClient,
-          ...(options.spawn ? { spawn: options.spawn } : {}),
-        },
-      );
-
-      if (revived.ok) {
-        console.log(`[command-ingest] revived sessionId=${msg.sessionId} commandId=${commandId} (plugin-free fallback)`);
-        storage.inbox.markDone(commandId);
-        return;
-      }
-
-      switch (revived.reason) {
-        case "sessionGone": {
-          console.warn(`[command-ingest] session gone in opencode-serve sessionId=${msg.sessionId}`);
-          storage.sessions.delete(msg.sessionId);
-          // Drop routing state too so prospective /route can't name a serve for a dead session (workstation-boi9).
-          storage.assignments.delete(msg.sessionId);
-          // Best-effort, but note this is NOT the reaper's kind of best-effort. The reaper
-          // can afford a failed unregister because the local row survives to be retried
-          // next cycle; here the local row is already gone, so nothing will ever retry
-          // this and a failure strands the worker row permanently. The worker-side 14-day
-          // TTL sweep is the only thing that would eventually collect it.
-          if (options.unregisterSession) {
-            try {
-              await options.unregisterSession(msg.sessionId);
-            } catch (err) {
-              console.warn(`[command-ingest] worker unregister failed for ${msg.sessionId} (row now stranded until the worker TTL sweep):`, err);
-            }
-          }
-          await dropCommand(
-            storage,
-            commandId,
-            msg.chatId,
-            `Session no longer exists. The opencode session was deleted from this machine.`,
-            options.sendChatReply,
-          );
-          return;
-        }
-        case "serveUnreachable": {
-          console.warn(`[command-ingest] opencode-serve unreachable for revival sessionId=${msg.sessionId}: ${revived.error}`);
-          await dropCommand(
-            storage,
-            commandId,
-            msg.chatId,
-            `opencode-serve is unreachable. Try again in a moment.`,
-            options.sendChatReply,
-          );
-          return;
-        }
-        case "deliveryFailed": {
-          console.warn(`[command-ingest] revival delivery failed sessionId=${msg.sessionId}: ${revived.error}`);
-          await dropCommand(
-            storage,
-            commandId,
-            msg.chatId,
-            `Delivery failed: ${revived.error}`,
-            options.sendChatReply,
-          );
-          return;
-        }
-        case "sessionMissing": {
-          // Storage row vanished between the lookup at line 91 and now. Defensive
-          // no-op — the worker will see no session and future commands will fail
-          // with "session not found".
-          console.warn(`[command-ingest] revive-and-deliver: session row missing sessionId=${msg.sessionId}`);
-          storage.inbox.markDone(commandId);
-          return;
-        }
-        default: {
-          const _exhaustive: never = revived;
-          console.warn(`[command-ingest] unexpected revive result: ${JSON.stringify(_exhaustive)}`);
-          storage.inbox.markDone(commandId);
-          return;
-        }
-      }
-    }
-
-    // No opencodeClient — preserve the original "delete dead session" behavior.
-    console.warn(`[command-ingest] removing dead session sessionId=${msg.sessionId} (no opencodeClient for revival)`);
+    console.warn(`[command-ingest] removing dead session sessionId=${msg.sessionId}`);
     storage.sessions.delete(msg.sessionId);
-    storage.assignments.delete(msg.sessionId);
-    // See the note at the sessionGone site: the local row is already deleted, so a failed
-    // unregister here is permanent rather than retried.
+    // The local row is already deleted, so a failed unregister here is permanent rather than retried.
     if (options.unregisterSession) {
       try {
         await options.unregisterSession(msg.sessionId);

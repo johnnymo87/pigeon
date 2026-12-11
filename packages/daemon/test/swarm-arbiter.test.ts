@@ -6,8 +6,7 @@ import { openStorageDb, type StorageDb } from "../src/storage/database";
 import { GOOSE_BACKEND_KIND } from "../src/goose/backend-kind";
 import { SwarmArbiter } from "../src/swarm/arbiter";
 import { PermanentDeliveryError } from "../src/swarm/envelope";
-import { TransportError } from "../src/opencode-client";
-import { RequestTimeoutError } from "../src/routing/serve-outcome";
+import { TargetUnavailableError } from "../src/swarm/delivery-policy";
 
 interface DeliveryCall {
   sessionId: string;
@@ -430,11 +429,7 @@ describe("SwarmArbiter", () => {
     let now = 1_000;
     fixture.setNow(now);
 
-    const transportErr = new TransportError(
-      Object.assign(new Error("fetch failed"), {
-        cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
-      }),
-    );
+    const transportErr = new TargetUnavailableError("connect ECONNREFUSED");
 
     fixture.setThrowError(transportErr);
 
@@ -553,7 +548,7 @@ describe("SwarmArbiter", () => {
     expect(notices).toHaveLength(1);
   });
 
-  it("4b. A target registered with no opencode backend fails with that reason, not 'no healthy serve'", async () => {
+  it("4b. A target registered with no goose backend fails with that reason, not 'no healthy serve'", async () => {
     // clientForSession refuses sessions the opencode pool must not own. Saying
     // "no healthy serve" for those would send the sender looking for a serve
     // outage that does not exist.
@@ -588,7 +583,7 @@ describe("SwarmArbiter", () => {
       .prepare("SELECT * FROM swarm_messages WHERE kind = 'delivery.failed'")
       .all() as Array<Record<string, unknown>>;
     expect(notices).toHaveLength(1);
-    expect(String(notices[0]!.payload)).toContain("no opencode backend");
+    expect(String(notices[0]!.payload)).toContain("no goose backend");
     expect(String(notices[0]!.payload)).not.toContain("no healthy serve");
   });
 
@@ -611,7 +606,7 @@ describe("SwarmArbiter", () => {
       expiresAt: now + 6 * 3600 * 1000,
     }, now);
 
-    fixture.setThrowOnce(new RequestTimeoutError(30_000, "http://localhost:4096/session/ses_b/prompt_async"));
+    fixture.setThrowOnce(new Error("request timed out after 30000ms"));
 
     await arbiter.processOnce();
 

@@ -1,10 +1,3 @@
-import {
-  DEFAULT_WATCHDOG_INTERVAL_MS,
-  DEFAULT_VERIFY_AFTER_MS,
-  DEFAULT_STUCK_ALERT_MS,
-  DEFAULT_STUCK_ABORT_SILENCE_MS,
-  DEFAULT_MAX_REQUEUES,
-} from "./swarm/delivery-watchdog";
 import { parseSlackWebhookUrl } from "./direct-slack-alarm";
 
 export interface DaemonConfig {
@@ -13,18 +6,8 @@ export interface DaemonConfig {
   workerUrl?: string;
   workerApiKey?: string;
   machineId?: string;
-  opencodeUrl?: string;
-  serveEndpoints: string[];
-  leaseTtlMs: number;
-  staleServeMs: number;
-  healthPollMs: number;
-  activeTurnCap: number;
-  idleMigrateMs: number;
-  dormantTtlMs: number;
   bindHost: string;
   authToken?: string;
-  serveLiveness: "self" | "http";
-  allowedProviders?: string[];
   /**
    * Explicit path to the oc-tags binary. Optional: the daemon probes PATH and the
    * well-known profile locations, which matters because systemd hands it a
@@ -43,11 +26,6 @@ export interface DaemonConfig {
    * no pin, which is right on a machine with no fleet model switch.
    */
   modelSwitchBin?: string;
-  watchdogIntervalMs: number;
-  verifyAfterMs: number;
-  stuckAlertMs: number;
-  stuckAbortSilenceMs: number;
-  maxRequeues: number;
   /**
    * Machines whose relayed swarm messages this daemon accepts (pigeon-k0qn.6,
    * `PIGEON_SWARM_RELAY_ACCEPT_FROM`, comma separated). Empty, the default: receive nothing.
@@ -124,27 +102,6 @@ export function parsePort(value: string | undefined): number {
   return parsed;
 }
 
-function parseList(value: string | undefined): string[] {
-  if (!value) {
-    return [];
-  }
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-}
-
-function numOr(value: string | undefined, defaultValue: number): number {
-  if (!value || value.trim() === "") {
-    return defaultValue;
-  }
-  const parsed = Number(value);
-  if (Number.isNaN(parsed)) {
-    return defaultValue;
-  }
-  return parsed;
-}
-
 /** Comma-separated ids; blanks and whitespace dropped. Exported for tests. */
 export function parseIdList(value: string | undefined): string[] {
   return (value ?? "")
@@ -171,9 +128,6 @@ export function parseLaunchDefaultBackend(raw: string | undefined): "goose" {
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): DaemonConfig {
   const defaultDbPath = `${process.cwd()}/data/pigeon-daemon.db`;
-  const opencodeUrl = env.OPENCODE_URL?.trim() || undefined;
-  const serveEndpoints = parseList(env.PIGEON_SERVE_ENDPOINTS);
-  const allowedProviders = parseList(env.PIGEON_ALLOWED_PROVIDERS);
 
   return {
     port: parsePort(env.PIGEON_DAEMON_PORT),
@@ -181,30 +135,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     workerUrl: env.CCR_WORKER_URL?.trim() || undefined,
     workerApiKey: env.CCR_API_KEY?.trim() || undefined,
     machineId: env.CCR_MACHINE_ID?.trim() || undefined,
-    opencodeUrl,
-    serveEndpoints: serveEndpoints.length > 0 ? serveEndpoints : (opencodeUrl ? [opencodeUrl] : []),
-    leaseTtlMs:   numOr(env.PIGEON_LEASE_TTL_MS, 30_000),
-    staleServeMs: numOr(env.PIGEON_SERVE_STALE_MS, 15_000),
-    healthPollMs: numOr(env.PIGEON_HEALTH_POLL_MS, 5_000),
-    activeTurnCap: numOr(env.PIGEON_ACTIVE_TURN_CAP, 25),
-    idleMigrateMs: numOr(env.PIGEON_IDLE_MIGRATE_MS, 60_000),
-    dormantTtlMs:  numOr(env.PIGEON_DORMANT_TTL_MS, 300_000),
     bindHost: env.PIGEON_BIND_HOST?.trim() || "127.0.0.1",
     authToken: env.PIGEON_DAEMON_AUTH_TOKEN?.trim() || undefined,
-    serveLiveness: env.PIGEON_SERVE_LIVENESS === "self" ? "self" : "http",
-    allowedProviders: allowedProviders.length > 0 ? allowedProviders : undefined,
     ocTagsBin: env.PIGEON_OC_TAGS_BIN?.trim() || undefined,
     honkBin: env.PIGEON_HONK_BIN?.trim() || undefined,
     modelSwitchBin: env.PIGEON_MODEL_SWITCH_BIN?.trim() || undefined,
-    watchdogIntervalMs: numOr(env.WATCHDOG_INTERVAL_MS, DEFAULT_WATCHDOG_INTERVAL_MS),
-    verifyAfterMs: numOr(env.VERIFY_AFTER_MS, DEFAULT_VERIFY_AFTER_MS),
-    stuckAlertMs: numOr(env.STUCK_ALERT_MS, DEFAULT_STUCK_ALERT_MS),
-    stuckAbortSilenceMs: numOr(env.STUCK_ABORT_SILENCE_MS, DEFAULT_STUCK_ABORT_SILENCE_MS),
     gooseAcpUrl: env.PIGEON_GOOSE_ACP_URL?.trim() || undefined,
     gooseAcpToken: env.PIGEON_GOOSE_ACP_TOKEN?.trim() || undefined,
     launchDefaultBackend: parseLaunchDefaultBackend(env.PIGEON_LAUNCH_DEFAULT_BACKEND),
     pullAllowedUserIds: parseIdList(env.PIGEON_PULL_ALLOWED_USER_IDS),
-    maxRequeues: numOr(env.MAX_REQUEUES, DEFAULT_MAX_REQUEUES),
     swarmRelayAcceptFrom: parseMachineList(env.PIGEON_SWARM_RELAY_ACCEPT_FROM, env.CCR_MACHINE_ID?.trim()),
     swarmRelaySend: env.PIGEON_SWARM_RELAY_SEND?.trim() === "1",
     remoteLaunchFrom: parseMachineList(env.PIGEON_REMOTE_LAUNCH_FROM, env.CCR_MACHINE_ID?.trim()),

@@ -17,9 +17,6 @@ import { initSessionOriginSchema } from "./session-origin-schema";
 import { initSessionEventsSchema } from "./session-events-schema";
 import { SessionEventsRepo } from "./session-events-repo";
 import { SessionOriginRepository } from "./session-origin-repo";
-import { initRouteSchema } from "../routing/route-schema";
-import { ServeInstanceRepo, SessionAssignmentRepo, SessionLeaseRepo, RoutingMetaRepo } from "../routing/route-repo";
-import { initReassignmentSchema, ReassignmentEventRepo } from "../routing/reassignment-repo";
 import { initInjectedPromptsSchema } from "./injected-prompts-schema";
 import { InjectedPromptsRepository } from "./injected-prompts-repo";
 import { initPullInboxSchema } from "./pull-inbox-schema";
@@ -54,12 +51,6 @@ export interface StorageDb {
   remoteLaunch: RemoteLaunchRepository;
   /** Remote goose worker turn-event relay & registry (eng-agent-platform-ul4.30). */
   remoteTurns: RemoteTurnsRepository;
-  serves: ServeInstanceRepo;
-  assignments: SessionAssignmentRepo;
-  leases: SessionLeaseRepo;
-  meta: RoutingMetaRepo;
-  /** Dated log of serve reassignments — the flap detector's input (pigeon-f2a). */
-  reassignments: ReassignmentEventRepo;
 }
 
 export function openStorageDb(path: string): StorageDb {
@@ -80,10 +71,6 @@ export function openStorageDb(path: string): StorageDb {
   initRemoteLaunchSchema(db);
   initRemoteTurnsSchema(db);
   initAlertSchema(db);
-  initRouteSchema(db);
-  // Deliberately a SEPARATE schema call: this table must stay out of ROUTING_DDL,
-  // whose digest the serve pool validates at startup. See reassignment-repo.ts.
-  initReassignmentSchema(db);
 
   return {
     db,
@@ -103,10 +90,5 @@ export function openStorageDb(path: string): StorageDb {
     relayInbound: new RelayInboundRepository(db),
     remoteLaunch: new RemoteLaunchRepository(db),
     remoteTurns: new RemoteTurnsRepository(db),
-    serves: new ServeInstanceRepo(db),
-    assignments: new SessionAssignmentRepo(db),
-    leases: new SessionLeaseRepo(db),
-    meta: new RoutingMetaRepo(db),
-    reassignments: new ReassignmentEventRepo(db),
   };
 }

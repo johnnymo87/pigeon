@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { pagesFrom } from "./transcript-pages";
 import {
   enqueueSwarmChatNotice,
   enqueueSwarmCancelNotice,
@@ -8,7 +7,6 @@ import type { StorageDb } from "../src/storage/database";
 import { openStorageDb } from "../src/storage/database";
 import type { SwarmMessageRecord } from "../src/storage/swarm-repo";
 import { notifySenderOfFailure } from "../src/swarm/notify-sender";
-import { DeliveryWatchdog, type WatchdogClient } from "../src/swarm/delivery-watchdog";
 import { PULL_BACKEND_KIND } from "../src/adapters/goose-pull";
 import { createApp } from "../src/app";
 
@@ -354,55 +352,6 @@ describe("pigeon internal swarm inserts (notifySenderOfFailure & watchdog nudge)
       const outboxRow = storage.outbox.getByNotificationId(`w:${claimed[0]!.msgId}`);
       expect(outboxRow).not.toBeNull();
       expect(outboxRow!.sessionId).toBe("ses_sender_pull");
-    } finally {
-      storage.db.close();
-    }
-  });
-
-  it("DeliveryWatchdog nudge enqueues a chat notice to target session in outbox", async () => {
-    const storage = openStorageDb(":memory:");
-    try {
-      const now = 100_000;
-      storage.swarm.insert({
-        msgId: "m_handed_off",
-        fromSession: "ses_a",
-        toSession: "ses_b",
-        channel: null,
-        kind: "chat",
-        priority: "normal",
-        replyTo: null,
-        payload: "test message",
-      }, now - 60_000);
-
-      storage.db.prepare("UPDATE swarm_messages SET state = 'handed_off', handed_off_at = ? WHERE msg_id = ?").run(now - 30_000, "m_handed_off");
-
-      const mockClient: WatchdogClient = {
-        getSessionMessagesPage: pagesFrom(async () => [
-          {
-            info: { role: "user", time: { created: now - 30_000 } },
-            parts: [{ type: "text", text: `<swarm_message v="1" msg_id="m_handed_off">test message</swarm_message>` }],
-          },
-        ]),
-        abortSession: async () => {},
-      };
-
-      const watchdog = new DeliveryWatchdog({
-        storage,
-        resolveClients: (sessionId: string) => ({ preferred: mockClient, all: [mockClient] }),
-        nowFn: () => now,
-        verifyAfterMs: 5_000,
-      });
-
-      await watchdog.processOnce();
-
-      const nudgeRow = storage.db.prepare("SELECT msg_id, to_session FROM swarm_messages WHERE kind = 'swarm.nudge'").get() as { msg_id: string; to_session: string } | undefined;
-      expect(nudgeRow).toBeDefined();
-      expect(nudgeRow!.to_session).toBe("ses_b");
-
-      const outboxRow = storage.outbox.getByNotificationId(`w:${nudgeRow!.msg_id}`);
-      expect(outboxRow).not.toBeNull();
-      expect(outboxRow!.sessionId).toBe("ses_b");
-      expect(outboxRow!.kind).toBe("swarm");
     } finally {
       storage.db.close();
     }

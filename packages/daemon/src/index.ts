@@ -1,5 +1,4 @@
 import { describeWorkerIdentity, formatPollAuthAlert } from "./worker/worker-identity";
-import { SessionGone } from "./session-gone";
 import { createApp } from "./app";
 import type { SessionRecord } from "./storage/types";
 import { loadConfig } from "./config";
@@ -23,7 +22,6 @@ import {
   generateToken,
   type StopNotifier,
 } from "./notification-service";
-import { OpencodeClient } from "./opencode-client";
 import { startServer } from "./server";
 import { openStorageDb } from "./storage/database";
 import { OUTBOX_RETENTION_MS, FAILED_RETENTION_MS } from "./storage/schema";
@@ -41,16 +39,9 @@ import { OutboxSender } from "./worker/outbox-sender";
 import { SwarmArbiter } from "./swarm/arbiter";
 import { PermanentDeliveryError } from "./swarm/envelope";
 import { AlertDrainer, DEFAULT_DRAIN_INTERVAL_MS, type AlertDrainerNotifier } from "./swarm/alert-drainer";
-import { DeliveryWatchdog } from "./swarm/delivery-watchdog";
-import { makeWatchdogResolveClients } from "./swarm/watchdog-client-resolver";
-import { SessionDirectoryRegistry } from "./swarm/registry";
+import { DeliveryWatchdog, DEFAULT_WATCHDOG_INTERVAL_MS } from "./swarm/delivery-watchdog";
 import { ingestWorkerCommand } from "./worker/command-ingest";
 import { autoAttach, INHERIT_WHICH_TIMEOUT_MS } from "./worker/launch-ingest";
-import { ingestKillCommand } from "./worker/kill-ingest";
-import { ingestInterruptCommand } from "./worker/interrupt-ingest";
-import { ingestCompactCommand } from "./worker/compact-ingest";
-import { ingestMcpListCommand, ingestMcpEnableCommand, ingestMcpDisableCommand } from "./worker/mcp-ingest";
-import { ingestModelListCommand, ingestModelSetCommand } from "./worker/model-ingest";
 import {
   ingestTagListCommand,
   ingestTagSetCommand,
@@ -80,25 +71,7 @@ import { executeGooseKill } from "./goose/kill-control.js";
 import { startSessionReaper } from "./session-reaper";
 import { runPullInboxMaintenance } from "./pull-inbox-maintenance";
 import type { ChatEntity } from "./chat-message";
-import { IngressRouter } from "./routing/router";
-import { seedServes } from "./routing/serve-registry";
-import { ServeEndpointReconciler } from "./routing/endpoint-reconciler";
-import { HealthTransitionObserver } from "./routing/health-transition-observer";
-import {
-  FlapDetector,
-  DEFAULT_WINDOW_MS,
-  DEFAULT_PER_SESSION_MOVES,
-  DEFAULT_BREADTH_SESSIONS,
-  DEFAULT_BREADTH_MOVES_EACH,
-  DEFAULT_SLOW_BURN_MOVES,
-  DEFAULT_SUMMARY_MS,
-} from "./routing/flap-detector";
-import { ServeHealthPoller } from "./routing/serve-health-poller";
-import { OpencodeClientFactory } from "./routing/client-factory";
-import { isOpencodeRoutable, makeClientForSession } from "./routing/opencode-routable";
-import { ServeOutcomeSensor } from "./routing/serve-outcome";
-import { makeDirectoryResolver } from "./routing/directory-resolver";
-import { makeLocalityResolver } from "./routing/locality";
+import { makeLocalityResolver } from "./swarm/locality";
 
 const ALERT_ABANDON_MS = 72 * 60 * 60 * 1000;
 const ALERT_SENT_RETENTION_MS = 1 * 60 * 60 * 1000;
@@ -120,110 +93,6 @@ console.log("[chat] Slack only (Telegram removed, pigeon-4ogz.13)");
     console.log(`[chat] ignoring ${leftover.join("/")} (Telegram removed)`);
   }
 }
-
-const ingressRouter = config.serveEndpoints.length > 0
-  ? new IngressRouter(storage, {
-      leaseTtlMs: config.leaseTtlMs,
-      staleServeMs: config.staleServeMs,
-      idleMigrateMs: config.idleMigrateMs,
-      dormantTtlMs: config.dormantTtlMs,
-      activeTurnCap: config.activeTurnCap,
-    })
-  : undefined;
-
-let healthPoller: ServeHealthPoller | undefined;
-if (ingressRouter) {
-  seedServes(storage.serves, config.serveEndpoints, Date.now());
-  ingressRouter.rebuildFromDb();
-  const serveHealthLog = (msg: string, fields?: Record<string, unknown>) =>
-    console.warn(`[serve-health] ${msg}`, fields ? JSON.stringify(fields) : "");
-  if (config.serveLiveness === "self") {
-    const poller = new ServeHealthPoller(storage.serves, ingressRouter, {
-      healthPollMs: config.healthPollMs,
-      log: serveHealthLog,
-    });
-    const selfLivenessTimer = setInterval(() => {
-      poller.sweepStale(Date.now(), config.staleServeMs);
-    }, config.healthPollMs);
-    selfLivenessTimer.unref?.();
-    console.log(`[pigeon-daemon] ingress router started with self-heartbeat liveness sweep (serves=${config.serveEndpoints.length})`);
-  } else {
-    healthPoller = new ServeHealthPoller(storage.serves, ingressRouter, {
-      healthPollMs: config.healthPollMs,
-      log: serveHealthLog,
-    });
-    healthPoller.start();
-    console.log(`[pigeon-daemon] ingress router started with HTTP polling liveness (serves=${config.serveEndpoints.length})`);
-  }
-  const sweepTimer = setInterval(() => ingressRouter.sweep(Date.now()), config.healthPollMs);
-  sweepTimer.unref?.();
-} else {
-  console.log("[pigeon-daemon] ingress router NOT started (no serveEndpoints)");
-}
-
-const opencodeClient = config.opencodeUrl
-  ? new OpencodeClient({ baseUrl: config.opencodeUrl, injectedPrompts: storage.injectedPrompts })
-  : undefined;
-
-// Shadow-mode serve outcome sensor (bead pigeon-f2a) — the sensor for the
-// verdict that lands in pigeon-886, shipped ahead of it and wired to nothing
-// that decides anything.
-//
-// It exists because increment 2 needs a threshold ("N serve-directed failures in
-// a window means suspect") and nobody can pick N honestly today: no base rate for
-// refused/5xx on a HEALTHY serve has ever been recorded. Enforcing a blind guess
-// against live routing gets you either a useless alert or an outage.
-//
-// Attribution is resolved HERE, at record time, against the live registry rather
-// than captured when a client was constructed — a restarted serve keeps its
-// endpoint but gets a fresh instance_uuid. An endpoint absent from the registry
-// resolves to undefined and is dropped, which is exactly how the plugin's
-// ephemeral direct-channel port stays out of the signal (design 5.1 B): its
-// failures mean the plugin died, not the serve, and counting them would mark the
-// whole pool suspect every morning after the nightly workspace reset.
-const outcomeSensor = ingressRouter
-  ? new ServeOutcomeSensor({
-      resolve: (endpoint) => {
-        const row = storage.serves.all().find((s) => s.endpoint === endpoint);
-        return row ? { serveId: row.serveId, instanceUuid: row.instanceUuid } : undefined;
-      },
-      log: (msg, fields) =>
-        console.log(`[serve-outcome] ${msg}`, fields ? JSON.stringify(fields) : ""),
-    })
-  : undefined;
-
-const clientFactory = ingressRouter
-  ? new OpencodeClientFactory(
-      ingressRouter,
-      Date.now,
-      outcomeSensor ? (endpoint, obs) => outcomeSensor.record(endpoint, obs) : undefined,
-      storage.injectedPrompts,
-    )
-  : undefined;
-/**
- * Resolve the owning-serve client for a session; falls back to the legacy single
- * client when routing is unconfigured. Returns `undefined` for any session the
- * opencode pool must not own -- goose, a registration with no backend, or a
- * backend kind this daemon has no adapter for.
- *
- * The guard lives in the resolver, at the choke point, rather than at call
- * sites: `forSession` -> `ensureRouted` -> `placeSession` does not decline an id
- * it has never seen, it writes a `session_assignment` row AND acquires a live
- * lease counted against `activeTurnCap`, so a non-opencode id narrows placement
- * for real opencode sessions. This resolver is handed whole to the swarm
- * arbiter and to `/launch`'s owner resolution as well as to the control
- * handlers, so one guard here covers every present and future caller. See
- * routing/opencode-routable.ts for the allow-list and why it is one.
- *
- * The handlers still ask `handleGooseControl` first, because returning
- * `undefined` here only makes them log "not routable" and go quiet, and a
- * silent non-answer is exactly what the honest replies exist to avoid.
- */
-const clientForSession = makeClientForSession({
-  getSession: (sessionId) => storage.sessions.get(sessionId) ?? undefined,
-  clientFactory,
-  fallbackClient: opencodeClient,
-});
 
 /**
  * The app's own request handler, bound once it exists.
@@ -355,75 +224,47 @@ if (!canLaunchGoose) {
 }
 
 /**
- * Intercepts a control command aimed at a goose session BEFORE it can reach
- * `clientForSession`. Returns true when the command was handled here.
- *
- * See src/goose/control-guard.ts for why reaching the router at all is harmful
- * and why /interrupt answers the way it does.
+ * Handles a control command (/kill, /interrupt, /compact, /mcp, /model).
+ * OpenCode has been retired, so only goose-acp /kill is executed; everything
+ * else receives an explicit refusal reply.
  */
-async function handleGooseControl(
+async function handleControlCommand(
   command: "kill" | "interrupt" | "compact" | "mcp" | "model",
   msg: { sessionId: string; commandId: string; chatId: string; messageThreadId?: number | null },
-): Promise<boolean> {
+): Promise<void> {
   const verdict = gooseControlVerdict(command, msg.sessionId, {
     backendKindOf: (id) => storage.sessions.get(id)?.backendKind,
     gooseBackendKind: GOOSE_BACKEND_KIND,
-    opencodeRoutable: (id) => isOpencodeRoutable(storage.sessions.get(id) ?? undefined),
   });
-  if (verdict.kind === "not-goose") return false;
 
   const send = createChatReplySender(sendChatMessage, msg);
   const reply = (text: string) => send(msg.chatId, text);
   if (verdict.kind === "kill") {
-    // Drops pigeon's side of the session, which is what the human is asking
-    // for: stop routing this to me. Sends session/cancel against honkd and
-    // bare goose, then drops the runner to close the WebSocket.
     await executeGooseKill(msg.sessionId, {
       storage,
       gooseRunners,
       poller,
       reply,
     });
-    return true;
+    return;
   }
 
   await reply(verdict.reply);
-  return true;
 }
 
 /**
  * Pigeon's teardown for a session that was explicitly deleted, after its sessions row is gone:
- * DELETE /sessions/:id and an opencode /kill (pigeon-4ogz.20).
+ * DELETE /sessions/:id.
  */
 async function onSessionDeleted(sessionId: string, opts: { immediate?: boolean } = {}): Promise<void> {
-  // Drop the routing assignment so a deleted session can't yield a prospective
-  // /route 200 (workstation-boi9).
-  storage.assignments.delete(sessionId);
   // A goose session's runner holds a websocket; dropping the row without
   // dropping the runner would leak the socket and leave a turn reporting into
   // a session that no longer exists.
   dropGooseRunnerWithSwarmNotify(storage, gooseRunners, sessionId);
   if (poller) {
-    // Interactive close: this fires on an explicit session delete (`/kill`, plugin session
-    // teardown), where a human is watching, so the forum topic closes now rather than waiting
-    // for the daily close window. Every janitorial unregister deliberately omits the flag —
-    // see poller.unregisterSession and worker sessions.ts (pigeon-xehy).
     await poller.unregisterSession(sessionId, { immediate: opts.immediate ?? true });
   }
 }
-
-/**
- * A session deleted in its backend (the opencode TUI) gets the same teardown as an explicit
- * delete, unless a /kill for it is in flight, which owns the teardown (pigeon-4ogz.21).
- */
-const sessionGone = new SessionGone({
-  getSession: (sessionId) => storage.sessions.get(sessionId),
-  hasAutomationOrigin: (sessionId) => storage.sessionOrigins.get(sessionId) !== null,
-  teardown: async (sessionId, { immediate }) => {
-    storage.sessions.delete(sessionId);
-    await onSessionDeleted(sessionId, { immediate });
-  },
-});
 
 /**
  * The worker's session-free send route (chat-transport phase 1, pigeon-lenr). Used for
@@ -508,15 +349,10 @@ if (pullAllowedSenderIds.size === 0) {
   console.log("[pull-inbox] PIGEON_PULL_ALLOWED_USER_IDS is empty: pull sessions will not bank inbound, topic-bound goose sessions will accept no prompts, and unbound goose sessions accept any sender");
 }
 
-// Tri-state session locality (pigeon-k0qn.2): read-only, never places a session. Shared by the
-// arbiter (remote targets) and the relay receiver (a relayed `from` that is really ours).
+// Session locality (pigeon-k0qn.2): read-only. Shared by the arbiter (remote
+// targets) and the relay receiver (a relayed `from` that is really ours).
 const sessionLocality = makeLocalityResolver({
   hasLocalSession: (id) => storage.sessions.get(id) !== null,
-  baseUrlsFor: (id) => [
-    ...(ingressRouter ? [ingressRouter.resolveRoute(id, Date.now())?.apiBase] : []),
-    config.opencodeUrl,
-    ...config.serveEndpoints,
-  ].filter((u): u is string => typeof u === "string" && u.length > 0),
 });
 
 // Cross-machine swarm relay (pigeon-k0qn.6/.7). Both halves are off unless configured; the poll
@@ -726,31 +562,11 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
           storage.sessionEvents.markAllRead(sessionId, Date.now());
         },
         onCommand: async (msg) => {
-          // Resolve the target session's owning-serve client so the plugin-free
-          // revive fallback (getSession + sendPrompt in revive-and-deliver) hits
-          // the serve that actually owns this session in a pool, not a fixed
-          // :4096. Mirrors the clientForSession resolution the other handlers use
-          // (zao4.10). The primary DirectChannelAdapter path is already pool-aware
-          // via the session's per-serve backendEndpoint. When unroutable, omit the
-          // client to preserve command-ingest's "no client -> delete dead session"
-          // fallback.
-          // Returns undefined for a goose session (see clientForSession), which
-          // is safe ONLY because the goose adapter declares
-          // failurePolicy:"surface": that gates out the whole connection-error
-          // block, including the no-client branch that would otherwise DELETE
-          // the session unconditionally. Every OTHER session it returns
-          // undefined for either has no adapter at all or a surface one (the
-          // goose-pull banking adapter; isOpencodeRoutable keeps every row
-          // selectAdapter would serve with a non-surface adapter), so it never
-          // reaches that block. A pull session also never gets placed: the
-          // routable guard refuses it before ensureRouted runs.
-          const client = clientForSession(msg.sessionId);
           await ingestWorkerCommand(storage, msg, {
             workerUrl: config.workerUrl,
             apiKey: config.workerApiKey,
             editNotification: (nid, text, rm, entities) => poller!.editNotification(nid, text, rm as { inline_keyboard?: unknown[] }, entities as unknown[] | undefined),
             machineId: config.machineId,
-            ...(client ? { opencodeClient: client } : {}),
             sendChatReply: createChatReplySender(sendChatMessage, msg),
             tagLookup: tagResolver,
             unregisterSession: async (sessionId) => { if (poller) await poller.unregisterSession(sessionId); },
@@ -834,61 +650,13 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
           throw new Error(`onLaunch has no branch for servable backend ${servable.backend}`);
         },
         onKill: async (msg) => {
-          if (await handleGooseControl("kill", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) {
-            console.warn(`[index] onKill: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`);
-            return;
-          }
-          // Holding the kill guard makes the plugin's session.deleted report (fired by this kill's
-          // own delete) wait, so the reply lands before the channel is archived (pigeon-4ogz.21).
-          await sessionGone.runKill(msg.sessionId, () => ingestKillCommand({
-            commandId: msg.commandId,
-            sessionId: msg.sessionId,
-            chatId: msg.chatId,
-            machineId: config.machineId,
-            opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-            // pigeon-4ogz.20: the same teardown as DELETE /sessions/:id. Nothing else removes the
-            // row after a /kill (the plugin's session.deleted handler only clears its own state),
-            // so without this the topic stayed open until the orphan closer's 7-day TTL.
-            onTerminated: async (sessionId) => {
-              storage.sessions.delete(sessionId);
-              await onSessionDeleted(sessionId);
-            },
-          }));
+          await handleControlCommand("kill", msg);
         },
         onInterrupt: async (msg) => {
-          if (await handleGooseControl("interrupt", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) {
-            console.warn(`[index] onInterrupt: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`);
-            return;
-          }
-          await ingestInterruptCommand({
-            commandId: msg.commandId,
-            sessionId: msg.sessionId,
-            chatId: msg.chatId,
-            machineId: config.machineId,
-            opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-          });
+          await handleControlCommand("interrupt", msg);
         },
         onCompact: async (msg) => {
-          if (await handleGooseControl("compact", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) {
-            console.warn(`[index] onCompact: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`);
-            return;
-          }
-          await ingestCompactCommand({
-            commandId: msg.commandId,
-            sessionId: msg.sessionId,
-            chatId: msg.chatId,
-            machineId: config.machineId,
-            opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-          });
+          await handleControlCommand("compact", msg);
         },
         onQuote: createQuoteHandler({
           getSession: (id) => storage.sessions.get(id),
@@ -914,59 +682,19 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
             ),
         }),
         onMcpList: async (msg) => {
-          if (await handleGooseControl("mcp", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) { console.warn(`[index] onMcpList: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`); return; }
-          const directory = storage.sessions.get(msg.sessionId)?.cwd ?? undefined;
-          await ingestMcpListCommand({
-            commandId: msg.commandId, sessionId: msg.sessionId, chatId: msg.chatId,
-            directory, machineId: config.machineId, opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-          });
+          await handleControlCommand("mcp", msg);
         },
         onMcpEnable: async (msg) => {
-          if (await handleGooseControl("mcp", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) { console.warn(`[index] onMcpEnable: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`); return; }
-          const directory = storage.sessions.get(msg.sessionId)?.cwd ?? undefined;
-          await ingestMcpEnableCommand({
-            commandId: msg.commandId, sessionId: msg.sessionId, chatId: msg.chatId,
-            serverName: msg.serverName, directory, machineId: config.machineId, opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-          });
+          await handleControlCommand("mcp", msg);
         },
         onMcpDisable: async (msg) => {
-          if (await handleGooseControl("mcp", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) { console.warn(`[index] onMcpDisable: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`); return; }
-          const directory = storage.sessions.get(msg.sessionId)?.cwd ?? undefined;
-          await ingestMcpDisableCommand({
-            commandId: msg.commandId, sessionId: msg.sessionId, chatId: msg.chatId,
-            serverName: msg.serverName, directory, machineId: config.machineId, opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-          });
+          await handleControlCommand("mcp", msg);
         },
         onModelList: async (msg) => {
-          if (await handleGooseControl("model", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) { console.warn(`[index] onModelList: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`); return; }
-          await ingestModelListCommand({
-            commandId: msg.commandId, sessionId: msg.sessionId, chatId: msg.chatId,
-            machineId: config.machineId, opencodeClient: client,
-            sendChatReply: createChatReplySender(sendChatMessage, msg),
-            allowedProviders: config.allowedProviders,
-          });
+          await handleControlCommand("model", msg);
         },
         onModelSet: async (msg) => {
-          if (await handleGooseControl("model", msg)) return;
-          const client = clientForSession(msg.sessionId);
-          if (!client) { console.warn(`[index] onModelSet: session ${msg.sessionId} not routable (no opencodeClient/healthy serve)`); return; }
-          await ingestModelSetCommand({
-            commandId: msg.commandId, sessionId: msg.sessionId, chatId: msg.chatId,
-            model: msg.model, machineId: config.machineId, opencodeClient: client,
-            storage, sendChatReply: createChatReplySender(sendChatMessage, msg),
-            allowedProviders: config.allowedProviders,
-          });
+          await handleControlCommand("model", msg);
         },
         onTagTop: async (msg) => {
           await ingestTagTopCommand(tagDeps(msg));
@@ -1080,43 +808,34 @@ console.log(`[pigeon-daemon] alert delivery: ${alertDelivery}`);
   (slack.startsWith("INVALID") ? console.warn : console.log)(line);
 }
 
-// Swarm IPC: per-target arbiter that delivers swarm_messages to opencode
-// serve via prompt_async with at-most-one in-flight per target session.
-// Requires opencode-client or ingress router.
-const directoryForSession = makeDirectoryResolver({ ingressRouter, fallbackBaseUrl: config.opencodeUrl });
-
-const swarmArbiter = (config.opencodeUrl || ingressRouter || gooseRunners)
-  ? new SwarmArbiter({
-      storage,
-      clientForSession,
-      directoryForSession,
-      // pigeon-k0qn.2: decide local/remote/unknown read-only, before any client
-      // is built, so a session on another machine fails fast and is never placed.
-      localityOf: sessionLocality,
-      ownerOf: poller ? (id, signal) => poller.lookupSessionOwner(id, signal) : undefined,
-      selfMachineId: config.machineId,
-      relay: config.swarmRelaySend && relayClient ? (body) => relayClient.relay(body) : undefined,
-      markRemoteReachable: markGooseRemoteReachable,
-      gooseDeliver: gooseRunners
-        ? async (sessionId, commandId, text) => {
-            const row = storage.sessions.get(sessionId);
-            if (!row) {
-              throw new Error(`no session row for ${sessionId}`);
-            }
-            const runner = gooseRunners.get(row);
-            const outcome = await runner.deliver(commandId, text, { origin: "swarm" });
-            if (!outcome.ok) {
-              if (outcome.meta?.mode === "steer-timeout") {
-                throw new PermanentDeliveryError(outcome.error ?? "goose did not acknowledge the steer");
-              }
-              throw new Error(outcome.error ?? "goose delivery refused");
-            }
+// Swarm IPC: per-target arbiter that delivers swarm_messages to local goose
+// sessions and relays remote targets through the worker.
+const swarmArbiter = new SwarmArbiter({
+  storage,
+  localityOf: sessionLocality,
+  ownerOf: poller ? (id, signal) => poller.lookupSessionOwner(id, signal) : undefined,
+  selfMachineId: config.machineId,
+  relay: config.swarmRelaySend && relayClient ? (body) => relayClient.relay(body) : undefined,
+  markRemoteReachable: markGooseRemoteReachable,
+  gooseDeliver: gooseRunners
+    ? async (sessionId, commandId, text) => {
+        const row = storage.sessions.get(sessionId);
+        if (!row) {
+          throw new Error(`no session row for ${sessionId}`);
+        }
+        const runner = gooseRunners.get(row);
+        const outcome = await runner.deliver(commandId, text, { origin: "swarm" });
+        if (!outcome.ok) {
+          if (outcome.meta?.mode === "steer-timeout") {
+            throw new PermanentDeliveryError(outcome.error ?? "goose did not acknowledge the steer");
           }
-        : undefined,
-      log: (msg, fields) =>
-        console.log(`[swarm-arbiter] ${msg}`, fields ? JSON.stringify(fields) : ""),
-    })
-  : undefined;
+          throw new Error(outcome.error ?? "goose delivery refused");
+        }
+      }
+    : undefined,
+  log: (msg, fields) =>
+    console.log(`[swarm-arbiter] ${msg}`, fields ? JSON.stringify(fields) : ""),
+});
 
 // Reports late failures of relayed-in messages back through the worker. Runs whether or not
 // receiving is on now: a report queued before a config change is still owed.
@@ -1145,12 +864,22 @@ if (remoteTurnRelay) {
   remoteTurnsReconcileTimer = setInterval(() => void remoteTurnRelay.reconcileInFlight(), 30 * 60_000);
 }
 
-if (swarmArbiter) {
-  swarmArbiter.start(500);
-  console.log("[pigeon-daemon] swarm arbiter started (interval=500ms)");
-} else {
-  console.log("[pigeon-daemon] swarm arbiter NOT started (no opencodeUrl in config)");
-}
+swarmArbiter.start(500);
+console.log("[pigeon-daemon] swarm arbiter started (interval=500ms)");
+
+const deliveryWatchdog = new DeliveryWatchdog({
+  storage,
+  notifier,
+  isReceiptPending: (msgId: string) =>
+    Boolean(storage.gooseInflight.get("swarm:" + msgId)) ||
+    Boolean(gooseRunners?.isSwarmPending(msgId)),
+  log: (msg, fields) =>
+    console.log(`[delivery-watchdog] ${msg}`, fields ? JSON.stringify(fields) : ""),
+});
+deliveryWatchdog.start(DEFAULT_WATCHDOG_INTERVAL_MS);
+console.log("[pigeon-daemon] delivery watchdog started", JSON.stringify({
+  intervalMs: DEFAULT_WATCHDOG_INTERVAL_MS,
+}));
 
 // Operational alert drainer: sends queued operational alerts to the chat.
 // Note on notifier capability gate: sendPlainAlert is optional on StopNotifier. On a host
@@ -1292,165 +1021,12 @@ if (poller) {
 // the worker's POST /notifications/send 404s unless `sessionId` exists in its
 // sessions table, and an operational alert has no session — it would retry 10x and
 // be marked failed with no user-visible signal.
-const endpointReconciler = ingressRouter
-  ? new ServeEndpointReconciler({
-      serves: storage.serves,
-      endpoints: config.serveEndpoints,
-      notifier,
-      machineId: config.machineId,
-      log: (msg, fields) =>
-        console.warn(`[endpoint-reconciler] ${msg}`, fields ? JSON.stringify(fields) : ""),
-    })
-  : undefined;
-
-if (endpointReconciler) {
-  // Repair once at boot (so a restart is still a cure) and then continuously.
-  void endpointReconciler.safeTick();
-  endpointReconciler.start(config.healthPollMs);
-  console.log("[pigeon-daemon] serve endpoint reconciler started", JSON.stringify({
-    intervalMs: config.healthPollMs,
-    serves: config.serveEndpoints.length,
-    alertDelivery,
-  }));
-}
-
-// Serve health transition observer (bead pigeon-f02) — records baseline and
-// health state diffs across ticks.
-//
-// Wired OUTSIDE the `serveLiveness === "self"` branch above for the same reason
-// as the endpoint reconciler: a monitoring signal that silently doesn't exist
-// on `http` hosts is a trap during local testing or non-self deployments.
-const healthTransitionObserver = ingressRouter
-  ? new HealthTransitionObserver({
-      serves: storage.serves,
-      log: (msg, fields) =>
-        console.warn(`[serve-health] ${msg}`, fields ? JSON.stringify(fields) : ""),
-    })
-  : undefined;
-
-if (healthTransitionObserver) {
-  void healthTransitionObserver.safeTick();
-  healthTransitionObserver.start(config.healthPollMs);
-  console.log("[pigeon-daemon] serve health transition observer started", JSON.stringify({
-    intervalMs: config.healthPollMs,
-    serves: config.serveEndpoints.length,
-  }));
-}
-
-// Flap detector (bead pigeon-f2a) — increment 1 of the serve-serviceability arc.
-//
-// Ships BEFORE the verdict in pigeon-886 on purpose: that change introduces new
-// health transitions, and a flapping slot is the failure mode that makes routing
-// bugs unreproducible. June 2026 flapped for weeks — 2634 cumulative moves, one
-// session moved 24 times, four in-flight turns killed — and was found by
-// root-causing dead turns, never by an alert, because nothing on the path logged
-// anything. The recorder in `placeSession` and this detector close that.
-//
-// Ticked far slower than the reconciler: the window is 15 minutes, so a 60s tick
-// is ample, and it keeps three indexed queries plus a prune off the 5s path.
-const FLAP_TICK_MS = 60_000;
-const flapDetector = ingressRouter
-  ? new FlapDetector({
-      reassignments: storage.reassignments,
-      notifier,
-      machineId: config.machineId,
-      log: (msg, fields) =>
-        console.warn(`[flap-detector] ${msg}`, fields ? JSON.stringify(fields) : ""),
-    })
-  : undefined;
-
-// Hourly is plenty: this is a base-rate estimate for threshold selection, not a
-// monitoring signal. Emitting it more often would bury the flap alerts.
-const OUTCOME_REPORT_MS = 60 * 60 * 1000;
-if (outcomeSensor) {
-  outcomeSensor.start(OUTCOME_REPORT_MS);
-  console.log("[pigeon-daemon] serve outcome sensor started (SHADOW MODE)", JSON.stringify({
-    reportIntervalMs: OUTCOME_REPORT_MS,
-    note: "records refused/5xx per serve to calibrate pigeon-886; routing is NOT affected",
-    excluded: "timeouts (design 5.1 C), 4xx, and the plugin direct channel",
-  }));
-}
-
-if (flapDetector) {
-  flapDetector.start(FLAP_TICK_MS);
-  // Emit one summary immediately so a restart always leaves a positive record of
-  // the current base rate, rather than a gap until the first hourly tick.
-  flapDetector.reportNow();
-  console.log("[pigeon-daemon] flap detector started", JSON.stringify({
-    intervalMs: FLAP_TICK_MS,
-    summaryIntervalMs: DEFAULT_SUMMARY_MS,
-    windowMs: DEFAULT_WINDOW_MS,
-    // Three arms, every one restart-invariant: a pool restart moves each session
-    // exactly once, so no floor here can be reached by a deploy. Totals are never
-    // a trigger — a totals rule fires on every deploy and gets muted.
-    //
-    // All PROVISIONAL and stated as such: no base rate for reassignment churn has
-    // ever been recorded, which is why the sensor ships before the fix. The
-    // original "5 is far below June's 24" argument was a category error (24 was
-    // cumulative over WEEKS, ~1.3 moves per 15min window fleet-wide), which is
-    // what the 24h slow-burn arm exists to cover. Re-tune under pigeon-u1u.3.
-    arms: {
-      burst: `${DEFAULT_PER_SESSION_MOVES} moves by one session / 15m (PROVISIONAL)`,
-      breadth: `${DEFAULT_BREADTH_SESSIONS} sessions x ${DEFAULT_BREADTH_MOVES_EACH} moves / 15m (PROVISIONAL)`,
-      slowBurn: `${DEFAULT_SLOW_BURN_MOVES} moves by one session / 24h (PROVISIONAL)`,
-    },
-    alertDelivery,
-  }));
-}
-
-// Delivery watchdog: periodically re-checks handed-off swarm messages that
-// haven't verified an assistant run actually started, escalating alert ->
-// abort+redeliver -> terminal. Gated the same way as the swarm arbiter
-// (opencode-client or ingress router required) — no swarm delivery, nothing
-// to watch.
-const watchdogResolveClients = makeWatchdogResolveClients({
-  ingressRouter,
-  serveRegistry: storage.serves,
-  routingMeta: storage.meta,
-  clientFactory,
-  staleServeMs: config.staleServeMs,
-  singleClient: opencodeClient,
-});
-
-const deliveryWatchdog = (config.opencodeUrl || ingressRouter)
-  ? new DeliveryWatchdog({
-      storage,
-      resolveClients: watchdogResolveClients,
-      directoryForSession,
-      notifier,
-      isReceiptPending: (msgId: string) =>
-        Boolean(storage.gooseInflight.get("swarm:" + msgId)) ||
-        Boolean(gooseRunners?.isSwarmPending(msgId)),
-      intervalMs: config.watchdogIntervalMs,
-      verifyAfterMs: config.verifyAfterMs,
-      stuckAlertMs: config.stuckAlertMs,
-      stuckAbortSilenceMs: config.stuckAbortSilenceMs,
-      maxRequeues: config.maxRequeues,
-      log: (msg, fields) =>
-        console.log(`[delivery-watchdog] ${msg}`, fields ? JSON.stringify(fields) : ""),
-    })
-  : undefined;
-
-if (deliveryWatchdog) {
-  deliveryWatchdog.start(config.watchdogIntervalMs);
-  console.log("[pigeon-daemon] delivery watchdog started", JSON.stringify({
-    intervalMs: config.watchdogIntervalMs,
-    verifyAfterMs: config.verifyAfterMs,
-    stuckAlertMs: config.stuckAlertMs,
-    stuckAbortSilenceMs: config.stuckAbortSilenceMs,
-    maxRequeues: config.maxRequeues,
-  }));
-} else {
-  console.log("[pigeon-daemon] delivery watchdog NOT started (no opencodeUrl in config)");
-}
-
 const app = createApp(storage, {
   notifier,
   tagLookup: tagResolver,
   machineId: config.machineId,
-  router: ingressRouter,
   authToken: config.authToken,
-  isSchedulerRunning: () => swarmArbiter !== undefined,
+  isSchedulerRunning: () => true,
   // Link buttons on POST /alert. Absent without a worker connection, in which
   // case `links` is ignored and the alert is sent plain.
   lookupTopics: poller ? (ids, signal) => poller.lookupTopics(ids, signal) : undefined,
@@ -1473,17 +1049,6 @@ const app = createApp(storage, {
     renameGoose: gooseRunners
       ? (session, title) => gooseRunners.get(session).rename(title)
       : undefined,
-    renameOpencode: async (session, title) => {
-      const client = clientForSession(session.sessionId);
-      if (!client) {
-        throw new Error(`no opencode client for session ${session.sessionId}`);
-      }
-      const dir = (await directoryForSession(session.sessionId)) ?? session.cwd ?? undefined;
-      if (!dir) {
-        throw new Error(`no directory for session ${session.sessionId}`);
-      }
-      await client.setSessionTitle(session.sessionId, dir, title);
-    },
     renameTopic: poller ? (params, signal) => poller.renameTopic(params, signal) : undefined,
   },
   // Registers whatever `notify` says: the worker row is the session's ownership claim for
@@ -1494,7 +1059,6 @@ const app = createApp(storage, {
     }
   },
   onSessionDelete: onSessionDeleted,
-  onBackendSessionDeleted: (sessionId) => sessionGone.backendDeleted(sessionId),
 });
 appHandler = app;
 resolveAppReady?.(app);

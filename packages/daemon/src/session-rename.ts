@@ -1,7 +1,6 @@
 import type { StorageDb } from "./storage/database.js";
 import type { SessionRecord } from "./storage/types.js";
 import { GOOSE_BACKEND_KIND } from "./goose/backend-kind.js";
-import { isOpencodeRoutable } from "./routing/opencode-routable.js";
 import { isPullBackend } from "./adapters/goose-pull.js";
 import { parseTitle } from "./text.js";
 import { TopicRenameError } from "./worker/poller.js";
@@ -9,7 +8,6 @@ import { TopicRenameError } from "./worker/poller.js";
 export interface SessionRenameDeps {
   storage: StorageDb;
   renameGoose?: (session: SessionRecord, title: string) => Promise<void>;
-  renameOpencode?: (session: SessionRecord, title: string) => Promise<void>;
   renameTopic?: (
     params: { sessionId: string; title: string; dir: string },
     signal?: AbortSignal,
@@ -70,22 +68,6 @@ export async function handleSessionRename(
     }
     try {
       await deps.renameGoose(session, title);
-    } catch (err) {
-      return Response.json(
-        {
-          ok: false,
-          step: "backend",
-          error: err instanceof Error ? err.message : String(err),
-        },
-        { status: 502 },
-      );
-    }
-  } else if (isOpencodeRoutable(session)) {
-    if (!deps.renameOpencode) {
-      return Response.json({ error: "opencode rename not configured" }, { status: 503 });
-    }
-    try {
-      await deps.renameOpencode(session, title);
     } catch (err) {
       return Response.json(
         {

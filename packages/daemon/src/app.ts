@@ -1,5 +1,5 @@
 import type { StorageDb } from "./storage/database";
-import type { BackendDeletedOutcome } from "./session-gone";
+import { createHash } from "node:crypto";
 import { GOOSE_BACKEND_KIND } from "./goose/backend-kind.js";
 import { registerGooseSession } from "./goose/register-session.js";
 import { ensureGooseSwarmMailbox } from "./goose/swarm-mailbox.js";
@@ -25,7 +25,6 @@ import {
   normalizePullSource,
   type QuestionInfoData,
 } from "./storage/types";
-import { IngressRouter, NoHealthyServeError, LeaseContendedError } from "./routing/router";
 import { checkAuth } from "./auth";
 import { payloadHasCloseTag } from "./swarm/envelope";
 import { parseScheduleTime } from "./swarm/schedule-time";
@@ -44,11 +43,15 @@ import type { RawHookTurnEvent } from "./swarm/remote-turn-relay";
 import { hashPrompt } from "./hash-prompt";
 import { ChatMessageBuilder } from "./chat-message";
 import { buildRichMarkdown } from "./rich-markdown";
-import { tokenFingerprint } from "./adapters/direct-channel";
 import { PULL_BACKEND_KIND, isPullBackend } from "./adapters/goose-pull";
 import type { RemoteSessionsResult, WorkerResult } from "./worker/poller";
 import { handleSessionRename, type SessionRenameDeps } from "./session-rename.js";
 import { coordinatorProgram, isSwarmReachableGooseRow } from "./swarm/coordinators";
+
+function tokenFingerprint(token?: string | null): string | undefined {
+  if (!token) return undefined;
+  return createHash("sha256").update(token).digest("hex").slice(0, 8);
+}
 
 // The legacy human-reply name is accepted (and stored as the new one) so a client
 // that still sends it is not refused with a 400 (pigeon-4ogz.14). The error names
@@ -315,14 +318,7 @@ export interface AppOptions {
   notifier?: StopNotifier;
   onSessionStart?: (sessionId: string, notify: boolean, label?: string | null) => Promise<WorkerResult | void> | void;
   onSessionDelete?: (sessionId: string) => Promise<void> | void;
-  /**
-   * `POST /session-deleted`: the opencode plugin reports a session deleted in its backend (the
-   * TUI, or a /kill's own delete). index.ts wires `SessionGone.backendDeleted`, which decides
-   * whether to tear the row down (pigeon-4ogz.21). Absent: the route answers `absent`.
-   */
-  onBackendSessionDeleted?: (sessionId: string) => Promise<BackendDeletedOutcome>;
   machineId?: string;
-  router?: IngressRouter;
   authToken?: string;
   isSchedulerRunning?: () => boolean;
   /**
@@ -1911,18 +1907,6 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         return Response.json({ ok: true, session_id: sessionId, machine_id });
       }
 
-      if (request.method === "POST" && url.pathname === "/session-deleted") {
-        const body = await readJsonBody(request);
-        const sessionId = typeof body.session_id === "string" ? body.session_id : "";
-        if (!sessionId) {
-          return Response.json({ error: "session_id is required" }, { status: 400 });
-        }
-        const outcome: BackendDeletedOutcome = opts.onBackendSessionDeleted
-          ? await opts.onBackendSessionDeleted(sessionId)
-          : "absent";
-        return Response.json({ ok: true, outcome });
-      }
-
       if (request.method === "POST" && url.pathname === "/session-unbind") {
         const body = await readJsonBody(request);
         const sessionId = typeof body.session_id === "string" ? body.session_id : "";
@@ -2766,68 +2750,6 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           }
           return Response.json({ ok: true });
         }
-      }
-
-      if (request.method === "POST" && url.pathname === "/place") {
-        const body = await readJsonBody(request);
-        const sessionId = typeof body.session_id === "string" ? body.session_id : "";
-        if (!sessionId) {
-          return Response.json({ error: "session_id is required" }, { status: 400 });
-        }
-        if (!options.router) {
-          return Response.json({ error: "routing not configured" }, { status: 503 });
-        }
-
-        try {
-          const now = nowFn();
-          const r = options.router.ensureRouted(sessionId, now);
-          return Response.json({
-            ok: true,
-            session_id: sessionId,
-            serve_id: r.serveId,
-            api_base: r.apiBase,
-            event_url: r.eventUrl,
-            owner_generation: r.ownerGeneration,
-            instance_uuid: r.instanceUuid,
-            expires_at: r.expiresAt,
-          });
-        } catch (err) {
-          if (err instanceof NoHealthyServeError) {
-            return Response.json({ error: "no healthy serve" }, { status: 503 });
-          }
-          if (err instanceof LeaseContendedError) {
-            return Response.json({ error: "lease contended", session_id: sessionId }, { status: 409 });
-          }
-          throw err;
-        }
-      }
-
-      if (request.method === "GET" && url.pathname === "/route") {
-        const sessionId = url.searchParams.get("session_id") ?? "";
-        if (!/^ses_[A-Za-z0-9_-]+$/.test(sessionId)) {
-          return Response.json({ error: "invalid session_id" }, { status: 400 });
-        }
-        if (!options.router) {
-          return Response.json({ error: "routing not configured" }, { status: 503 });
-        }
-        // Read-only discovery. Prefer the ACTIVE route (valid lease); if the
-        // session is idle (no lease), fall back to a read-only PROSPECTIVE route
-        // so idle attach TUIs distribute across the pool instead of all landing
-        // on the default serve. Both are null for an unknown/deleted sid -> 404.
-        // Neither call writes: this endpoint MUST NOT manufacture an
-        // assignment/lease — a GET with a write side-effect masked the real
-        // "session not found" condition (see pigeon-eup). Placement still happens
-        // on the in-process control/swarm paths via
-        // OpencodeClientFactory.forSession -> ensureRouted.
-        // See docs/plans/2026-06-24-prospective-route-idle-sessions-design.md.
-        const now = nowFn();
-        const route =
-          options.router.resolveRoute(sessionId, now) ??
-          options.router.resolveProspectiveRoute(sessionId, now);
-        if (!route) {
-          return Response.json({ error: "session not routed" }, { status: 404 });
-        }
-        return Response.json(route);
       }
 
       return Response.json({ error: "Not found" }, { status: 404 });

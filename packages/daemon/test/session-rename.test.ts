@@ -2,7 +2,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { openStorageDb, type StorageDb } from "../src/storage/database.js";
 import { handleSessionRename, type SessionRenameDeps } from "../src/session-rename.js";
 import { GOOSE_BACKEND_KIND } from "../src/goose/backend-kind.js";
-import { OPENCODE_BACKEND_KIND } from "../src/routing/opencode-routable.js";
 import { PULL_BACKEND_KIND } from "../src/adapters/goose-pull.js";
 import { TopicRenameError } from "../src/worker/poller.js";
 
@@ -76,15 +75,6 @@ describe("handleSessionRename", () => {
     expect(await res.json()).toEqual({ error: "goose rename not configured" });
   });
 
-  it("returns 503 when renameOpencode is missing for an opencode session", async () => {
-    storage.sessions.upsert({ sessionId: "s_oc", backendKind: OPENCODE_BACKEND_KIND, notify: true });
-
-    const deps: SessionRenameDeps = { storage };
-    const res = await handleSessionRename(deps, "s_oc", { title: "Valid Title" });
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: "opencode rename not configured" });
-  });
-
   it("returns 502 with step 'backend' when backend rename throws, leaving DB title and topic untouched", async () => {
     storage.sessions.upsert({ sessionId: "s_goose", backendKind: GOOSE_BACKEND_KIND, title: "Original Title", notify: true });
 
@@ -145,40 +135,6 @@ describe("handleSessionRename", () => {
       { sessionId: "s_goose", title: "New Title", dir: "/home/dev/work" },
       expect.any(AbortSignal),
     );
-  });
-
-  it("succeeds for opencode session: renames opencode, sets DB title, renames topic", async () => {
-    storage.sessions.upsert({
-      sessionId: "s_oc",
-      backendKind: OPENCODE_BACKEND_KIND,
-      cwd: "/projects/repo",
-      notify: true,
-    });
-
-    const renameOpencode = vi.fn().mockResolvedValue(undefined);
-    const renameTopic = vi.fn().mockResolvedValue({ renamed: true, name: "Plan v2 · ~/repo" });
-    const deps: SessionRenameDeps = {
-      storage,
-      renameOpencode,
-      renameTopic,
-    };
-
-    const res = await handleSessionRename(deps, "s_oc", { title: "Plan v2" });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({
-      ok: true,
-      title: "Plan v2",
-      backend: "renamed",
-      stored: true,
-      topic: {
-        status: "renamed",
-        renamed: true,
-        name: "Plan v2 · ~/repo",
-      },
-    });
-
-    expect(renameOpencode).toHaveBeenCalledTimes(1);
-    expect(storage.sessions.get("s_oc")?.title).toBe("Plan v2");
   });
 
   it("skips topic rename when renameTopic is absent (no worker)", async () => {

@@ -35,7 +35,6 @@
 
 /** What a control command should do when its target is a goose session. */
 export type GooseControlVerdict =
-  | { kind: "not-goose" }
   | { kind: "refuse"; reply: string }
   | { kind: "kill" };
 
@@ -43,18 +42,12 @@ export interface GooseControlLookup {
   /** The session's `backend_kind`, or undefined when there is no such session. */
   backendKindOf(sessionId: string): string | null | undefined;
   gooseBackendKind: string;
-  /**
-   * Whether the opencode serve pool may own this session (see
-   * routing/opencode-routable.ts). Consulted only for non-goose sessions.
-   */
-  opencodeRoutable(sessionId: string): boolean;
 }
 
 /**
- * Decides whether a control command may proceed into the opencode path.
- *
- * `not-goose` means "carry on as before" — for every opencode session this is a
- * single map lookup and nothing changes.
+ * Decides what a control command should do for a session.
+ * OpenCode has been retired, so only goose-acp sessions support /kill; all
+ * other control commands and non-goose sessions are refused with an explicit reply.
  */
 export function gooseControlVerdict(
   command: "kill" | "interrupt" | "compact" | "mcp" | "model",
@@ -62,14 +55,6 @@ export function gooseControlVerdict(
   lookup: GooseControlLookup,
 ): GooseControlVerdict {
   if (lookup.backendKindOf(sessionId) !== lookup.gooseBackendKind) {
-    if (lookup.opencodeRoutable(sessionId)) return { kind: "not-goose" };
-    // A registered session the opencode pool must not own: no backend at all,
-    // or a kind this daemon has no adapter for. `clientForSession` returns
-    // undefined for it, and the handlers treat that as "log and go quiet", so
-    // answering here is the difference between an honest reply and silence.
-    // Nothing is torn down, /kill included: there is no backend to stop, and a
-    // registrant that re-registers on its next /session-start would bring the
-    // row straight back.
     return {
       kind: "refuse",
       reply:
