@@ -279,7 +279,7 @@ The worker sends a relay to the machine in D1 `sessions.machine_id` for the targ
 
 ### Send side (arbiter)
 
-On a `remote` verdict with relay on, `relayRow` POSTs `{msg_id, from, to, kind, priority, reply_to, payload, deliver_at, expires_at, ref, from_label}` to `POST /swarm/relay`. A scheduled row is relayed at its `deliver_at`, because the arbiter only picks it up then. When the sender is a `gse_` session, the arbiter registers it with the worker before relaying, and grants remote reachability (`swarm-remote`) once the relay is accepted. The answer is classified **by error code, never by status alone**: 403 and 409 each carry both kinds, and an unknown code from a newer worker is safer retried than made permanent.
+On a `remote` verdict with relay on, `relayRow` POSTs `{msg_id, from, to, kind, priority, reply_to, payload, deliver_at, expires_at, ref, from_label}` to `POST /swarm/relay`. A scheduled row is relayed at its `deliver_at`, because the arbiter only picks it up then. When the sender is a `gse_` session, the arbiter registers it with the worker before relaying (so `notify: false` mailbox-only sessions become routable by the worker) and records `swarm` + legacy `swarm-remote` once the relay is accepted. The answer is classified **by error code, never by status alone**: 403 and 409 each carry both kinds, and an unknown code from a newer worker is safer retried than made permanent.
 
 | Worker answer | Treatment |
 |---|---|
@@ -312,7 +312,7 @@ Per message item, first refusal wins and is acked `refused` with the code. The w
 2. Shape (`parseSwarmSendBody`, which rejects `from='pigeon'`, reserved kinds and the close tag; plus a `ses_` or `gse_` sender) → `invalid`.
 3. `msg_id` already known here: a re-handout after a lost ack (an inbound record with the same machine, sender, target and payload) is acked `delivered`. Anything else → `msg_id_conflict`.
 4. `from` is a session on this machine (a `sessions` row, or locality `local`, which covers subagents and reaped sessions) → `from_is_local`. Locality `unknown` passes, so a sick serve cannot hold relays hostage.
-5. A pull or goose target lacking either `"swarm"` or `"swarm-remote"` in `pull_sources` → `remote_not_accepted`. Exception (`pigeon-a0o8`): a stall-watch coordinator (goose-acp, bound to `stallwatch:<tag>` with a valid tag, locally reachable) is accepted without `swarm-remote` (`swarm/coordinators.ts`).
+5. Any registered session that is locally swarm-reachable accepts relayed mail from machines in `PIGEON_SWARM_RELAY_ACCEPT_FROM` (`pigeon-nlfe`): a pushable `goose-acp` row (endpoint present), an endpoint-less `goose-acp` row with `"swarm"` in `pull_sources`, or a `goose-pull` row with `"swarm"` in `pull_sources`. A `goose-acp` row without an endpoint or a `goose-pull` row lacking `"swarm"` in `pull_sources` is refused with `no_mailbox`. (`"swarm-remote"` remains an accepted legacy value in `pull_sources`, no longer required.)
 6. Insert through `bankOrInsertSwarmMessage` with the original fields, plus the `swarm_relay_inbound` record, in one transaction. A `refused` result (`scheduled`, `payload_too_large`, `no_mailbox`, `no_session`) is acked with that code. A relayed message banked in a pull inbox gets a 5-day TTL (`RELAYED_PULL_TTL_MS`), not 7, so its expiry is still reportable while the worker remembers the row.
 
 An item whose processing throws is left unacked, so the worker offers it again (up to its 5 leases); a transient fault must not become permanent. A relayed row bypasses `Poller.dispatch`, so it never calls `markAllRead`. Its chat notice names the sender `<from_label> (<from_machine>)` and lands in the **receiver's** chat.
@@ -350,7 +350,7 @@ Anything else is acked `refused` (`no_matching_relay`), and the worker drops it.
 - **Daemon `GET /swarm/remote-sessions`** proxies the worker route (5s) and adds `relay_send`, this machine's own flag. Its errors: `503 no_worker`, `502 worker_error`, `502 worker_unreachable`.
 - **The plugin** renders a `SEEN` column. `updated_at` is bumped by the daily re-registration, so it means "still held", not "recently active".
 
-`available` is per machine. A pull session on an available machine can still refuse with `remote_not_accepted`.
+`available` is per machine. A pull session (or endpoint-less goose session) on an available machine that has not opted into `"swarm"` in `pull_sources` still refuses with `no_mailbox`.
 
 ### Known limits (spec §7)
 
@@ -362,7 +362,7 @@ Anything else is acked `refused` (`no_matching_relay`), and the worker drops it.
 - A relayed-in row stuck in one of the watchdog's non-terminal states reports nothing to its sender: blocked behind a turn, silent in flight, no healthy serve, or a 404 with no second opinion. The sender's row was already verified at handoff.
 - A failure more than 7 days after the relay is not reported, because the worker has forgotten the row.
 - An ambiguous relay can mislead. Suppose the worker stored a relay whose 202 was lost, every retry then hits a transient error, and the receiver never answers. The attempt budget then reports "NOT received, safe to resend" while the worker still holds the message.
-- Channels are not relayed. Goose sessions relay and receive cross-machine once they reach out (design `2026-11-04-goose-cross-machine-design.md`); stall-watch coordinators receive cross-machine without reaching out (`pigeon-a0o8`, design `2026-11-06-coordinator-discovery-design.md`). Remote discovery (`swarm_list remote: true`) lists `ses_` sessions plus, in a separate `coordinators` array outside `limit`, other machines' coordinators; other `gse_` sessions are not listed. Local `swarm_list` lists this machine's swarm-reachable goose sessions from daemon `GET /swarm/goose-sessions`, coordinators marked.
+- Channels are not relayed. Any locally swarm-reachable session registered with the worker (including honk-launched goose workers, coordinators, and `"swarm"`-opted pull sessions) accepts cross-machine mail from machines in `PIGEON_SWARM_RELAY_ACCEPT_FROM` (`pigeon-nlfe`). `notify: false` goose sessions created only via `/goose/swarm-mailbox` are not registered with the worker until they make outbound cross-machine contact (`markRemoteReachable`). Remote discovery (`swarm_list remote: true`) lists `ses_` sessions plus, in a separate `coordinators` array outside `limit`, other machines' coordinators; other `gse_` sessions are not listed. Local `swarm_list` lists this machine's swarm-reachable goose sessions from daemon `GET /swarm/goose-sessions`, coordinators marked.
 
 ## Remote Launch (pigeon-k0qn.17)
 

@@ -243,36 +243,56 @@ describe("receiving relay items (pigeon-k0qn.6)", () => {
     expect((await receive(s, [message()]))[0]).toMatchObject({ reason: "msg_id_conflict" });
   });
 
-  it("refuses a pull session that opted into swarm but not swarm-remote", async () => {
+  it("banks for a pull session that opted into swarm without needing swarm-remote (pigeon-nlfe)", async () => {
     const s = db();
     s.sessions.upsert({ sessionId: TARGET, backendKind: "goose-pull" }, NOW);
     s.sessions.setPullSources(TARGET, ["chat-reply", "swarm"], NOW);
-    expect((await receive(s, [message()]))[0]).toMatchObject({ reason: "remote_not_accepted" });
-    expect(s.pullInbox.getIdentity("msg_relayed_1")).toBeNull();
+    expect((await receive(s, [message()]))[0]).toMatchObject({ outcome: "delivered" });
+    const row = s.db.prepare("SELECT sender_id, expires_at FROM pull_inbox WHERE msg_id = ?").get("msg_relayed_1");
+    expect(row).toEqual({ sender_id: SENDER, expires_at: NOW + RELAYED_PULL_TTL_MS });
+    expect(s.swarm.getByMsgId("msg_relayed_1")).toBeNull();
   });
 
-  describe("stall-watch coordinators (pigeon-a0o8)", () => {
-    const COORD = "gse_c82dc1cc-cd47-50fd-a5a2-7860b54abc20";
+  it("refuses a pull session that did not opt into swarm (or has swarm removed)", async () => {
+    for (const sources of [null, ["chat-reply"], ["chat-reply", "swarm-remote"]]) {
+      const s = db();
+      s.sessions.upsert({ sessionId: TARGET, backendKind: "goose-pull" }, NOW);
+      if (sources !== null) s.sessions.setPullSources(TARGET, sources, NOW);
+      expect((await receive(s, [message()]))[0], JSON.stringify(sources)).toMatchObject({ reason: "no_mailbox" });
+      expect(s.pullInbox.getIdentity("msg_relayed_1")).toBeNull();
+      expect(s.swarm.getByMsgId("msg_relayed_1")).toBeNull();
+    }
+  });
+
+  describe("goose-acp targets (pigeon-nlfe)", () => {
+    const WORKER = "gse_c82dc1cc-cd47-50fd-a5a2-7860b54abc20";
     function gooseRow(s: StorageDb, over: { endpoint?: string | null; key?: string | null; kind?: string } = {}) {
       s.sessions.upsert(
         {
-          sessionId: COORD,
+          sessionId: WORKER,
           backendKind: over.kind ?? GOOSE_BACKEND_KIND,
           backendEndpoint: over.endpoint === undefined ? "ws://127.0.0.1:4280/acp" : over.endpoint,
           backendSessionId: "20261104_3",
-          label: "📋 eternal-machinery",
+          label: "worker",
         },
         NOW,
       );
-      const key = over.key === undefined ? "stallwatch:eternal-machinery" : over.key;
-      if (key !== null) s.sessions.pinTopicKey(COORD, key, NOW);
+      if (over.key) s.sessions.pinTopicKey(WORKER, over.key, NOW);
     }
 
-    it("accepts a coordinator that never granted swarm-remote, and queues it for push delivery", async () => {
+    it("accepts an unbound honk-launched goose worker without swarm-remote, and queues it for push delivery", async () => {
       const s = db();
-      gooseRow(s);
-      expect((await receive(s, [message({ to: COORD })]))[0]).toMatchObject({ outcome: "delivered" });
-      expect(s.swarm.getByMsgId("msg_relayed_1")).toMatchObject({ toSession: COORD, state: "queued" });
+      gooseRow(s, { key: null });
+      expect((await receive(s, [message({ to: WORKER })]))[0]).toMatchObject({ outcome: "delivered" });
+      expect(s.swarm.getByMsgId("msg_relayed_1")).toMatchObject({ toSession: WORKER, state: "queued" });
+      expect(s.pullInbox.getIdentity("msg_relayed_1")).toBeNull();
+    });
+
+    it("accepts a stall-watch coordinator and queues it for push delivery", async () => {
+      const s = db();
+      gooseRow(s, { key: "stallwatch:eternal-machinery" });
+      expect((await receive(s, [message({ to: WORKER })]))[0]).toMatchObject({ outcome: "delivered" });
+      expect(s.swarm.getByMsgId("msg_relayed_1")).toMatchObject({ toSession: WORKER, state: "queued" });
       expect(s.pullInbox.getIdentity("msg_relayed_1")).toBeNull();
     });
 
@@ -280,33 +300,28 @@ describe("receiving relay items (pigeon-k0qn.6)", () => {
     // not a raw prompt, is what keeps `/clear` from running as a goose command.
     it("stores a command-shaped payload as an ordinary swarm row", async () => {
       const s = db();
-      gooseRow(s);
-      (await receive(s, [message({ to: COORD, payload: "/clear" })]));
+      gooseRow(s, { key: "stallwatch:eternal-machinery" });
+      (await receive(s, [message({ to: WORKER, payload: "/clear" })]));
       expect(s.swarm.getByMsgId("msg_relayed_1")?.payload).toBe("/clear");
     });
 
-    it("still refuses an unbound goose-acp session, a non-tag binding, and a pull session on a coordinator key", async () => {
-      for (const over of [{ key: null }, { key: "stallwatch:_notices" }, { key: "digest:daily" }, { kind: "goose-pull", endpoint: null }]) {
-        const s = db();
-        gooseRow(s, over);
-        s.sessions.setPullSources(COORD, ["chat-reply", "swarm"], NOW);
-        expect((await receive(s, [message({ to: COORD })]))[0], JSON.stringify(over)).toMatchObject({
-          reason: "remote_not_accepted",
-        });
-      }
-    });
-
-    it("refuses an endpoint-less coordinator row whose mailbox is closed", async () => {
+    it("accepts an endpoint-less goose-acp row whose swarm mailbox is open (without swarm-remote)", async () => {
       const s = db();
       gooseRow(s, { endpoint: null });
-      expect((await receive(s, [message({ to: COORD })]))[0]).toMatchObject({ reason: "remote_not_accepted" });
+      s.sessions.setPullSources(WORKER, ["chat-reply", "swarm"], NOW);
+      expect((await receive(s, [message({ to: WORKER })]))[0]).toMatchObject({ outcome: "delivered" });
+      expect(s.pullInbox.getIdentity("msg_relayed_1")).not.toBeNull();
     });
 
-    it("refuses a coordinator again once its topic is unbound", async () => {
-      const s = db();
-      gooseRow(s);
-      s.sessions.setBoundTopicKey(COORD, null, NOW);
-      expect((await receive(s, [message({ to: COORD })]))[0]).toMatchObject({ reason: "remote_not_accepted" });
+    it("refuses an endpoint-less goose-acp row whose mailbox is closed (even with swarm-remote only)", async () => {
+      for (const sources of [null, ["chat-reply"], ["chat-reply", "swarm-remote"]]) {
+        const s = db();
+        gooseRow(s, { endpoint: null });
+        if (sources !== null) s.sessions.setPullSources(WORKER, sources, NOW);
+        expect((await receive(s, [message({ to: WORKER })]))[0], JSON.stringify(sources)).toMatchObject({
+          reason: "no_mailbox",
+        });
+      }
     });
   });
 
@@ -664,12 +679,27 @@ describe("sending through the relay (pigeon-k0qn.7)", () => {
     expect(markRemoteReachable).not.toHaveBeenCalled();
   });
 
-  it("without relay configured, a remote target still fails as in Phase 1", async () => {
+  it("without relay configured, a remote target names relay-off rather than 'not supported' (pigeon-k0qn.16)", async () => {
     const a = arbiterSetup();
     a.insert("m1");
     await a.arbiter.processOnce();
     expect(a.s.swarm.getByMsgId("m1")!.state).toBe("failed");
-    expect(pigeonNotices(a.s)[0]!.payload).toContain("Cross-machine swarm delivery is not supported");
+    const notice = pigeonNotices(a.s)[0]!.payload;
+    expect(notice).toContain("Cross-machine swarm sending is off on this machine (devbox)");
+    expect(notice).toContain("swarm_list remote: true");
+    expect(notice).not.toContain("not supported");
+  });
+
+  it("with relay configured, an unrelayable sender/target names why instead of saying 'not supported'", async () => {
+    const a = arbiterSetup({
+      relay: async () => ({ kind: "accepted", toMachine: "cloudbox", duplicate: false }),
+    });
+    a.insert("m_unrelayable", { toSession: "bad_target_id" });
+    await a.arbiter.processOnce();
+    expect(a.s.swarm.getByMsgId("m_unrelayable")!.state).toBe("failed");
+    const notice = pigeonNotices(a.s)[0]!.payload;
+    expect(notice).toContain("cannot be relayed across machines");
+    expect(notice).not.toContain("not supported");
   });
 });
 

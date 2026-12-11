@@ -76,7 +76,9 @@ const KEY_CLOUDBOX = "pgk_" + "C".repeat(43);
 const SENDER = "ses_senderOnDevbox00000000001";
 const TARGET = "ses_targetOnCloudbox000000001";
 const PULL_TARGET = "ses_pullOnCloudbox00000000001";
+const PULL_CLOSED = "ses_pullClosedCloudbox0000001";
 const GSE_A = "gse_gooseOnDevbox000000000001";
+const GSE_CLOUD_WORKER = "gse_workerOnCloudbox000000001";
 
 interface World {
   worker: BetterSqlite3.Database;
@@ -115,7 +117,13 @@ async function world(): Promise<World> {
       .prepare("INSERT INTO machine_credentials (key_sha256, machine_id, created_at) VALUES (?, ?, ?)")
       .run(await sha256Hex(key), machine, now);
   }
-  for (const [session, machine] of [[SENDER, "devbox"], [TARGET, "cloudbox"], [PULL_TARGET, "cloudbox"]]) {
+  for (const [session, machine] of [
+    [SENDER, "devbox"],
+    [TARGET, "cloudbox"],
+    [PULL_TARGET, "cloudbox"],
+    [PULL_CLOSED, "cloudbox"],
+    [GSE_CLOUD_WORKER, "cloudbox"],
+  ]) {
     workerDb
       .prepare("INSERT INTO sessions (session_id, machine_id, created_at, updated_at) VALUES (?, ?, ?, ?)")
       .run(session, machine, now, now);
@@ -139,6 +147,14 @@ async function world(): Promise<World> {
   cloudbox.sessions.upsert({ sessionId: TARGET });
   cloudbox.sessions.upsert({ sessionId: PULL_TARGET, backendKind: "goose-pull" });
   cloudbox.sessions.setPullSources(PULL_TARGET, ["swarm"]);
+  cloudbox.sessions.upsert({ sessionId: PULL_CLOSED, backendKind: "goose-pull" });
+  cloudbox.sessions.upsert({
+    sessionId: GSE_CLOUD_WORKER,
+    backendKind: "goose-acp",
+    backendEndpoint: "http://127.0.0.1:4280",
+    backendSessionId: "20261211_worker",
+    label: "honk-launched worker",
+  });
 
   const devClient = new RelayClient({ workerUrl: "https://worker", apiKey: KEY_DEVBOX, fetchFn });
   const cloudClient = new RelayClient({ workerUrl: "https://worker", apiKey: KEY_CLOUDBOX, fetchFn });
@@ -296,16 +312,70 @@ describe("cross-machine relay end to end", () => {
   it("turns a receiver refusal into a do-not-resend notice for the sender", async () => {
     const w = await world();
     await tick(w.cloudPoller);
-    send(w, "msg_e2e_3", PULL_TARGET); // opted into swarm, not swarm-remote
+    send(w, "msg_e2e_3", PULL_CLOSED); // pull session without swarm opted in
     await w.devArbiter.processOnce();
     await tick(w.cloudPoller);
-    expect(relayRow(w, "msg_e2e_3")).toEqual({ status: "refused", reason: "remote_not_accepted" });
+    expect(relayRow(w, "msg_e2e_3")).toEqual({ status: "refused", reason: "no_mailbox" });
     expect(w.cloudbox.pullInbox.getIdentity("msg_e2e_3")).toBeNull();
 
     await tick(w.devPoller);
     const [n] = devNotices(w);
-    expect(n!.payload).toContain("accepts swarm messages from its own machine only");
+    expect(n!.payload).toContain("has no swarm mailbox");
     expect(n!.payload).toContain("Do not resend");
+  });
+
+  it("delivers cross-machine mail to a pull session opted into swarm without swarm-remote (pigeon-nlfe)", async () => {
+    const w = await world();
+    await tick(w.cloudPoller);
+    send(w, "msg_e2e_pull_ok", PULL_TARGET); // opted into ["swarm"] only
+    await w.devArbiter.processOnce();
+    await tick(w.cloudPoller);
+    expect(relayRow(w, "msg_e2e_pull_ok")).toEqual({ status: "delivered", reason: null });
+    expect(w.cloudbox.pullInbox.getIdentity("msg_e2e_pull_ok")).not.toBeNull();
+  });
+
+  it("delivers cross-machine mail from a goose worker to an ordinary honk-launched goose worker (pigeon-nlfe)", async () => {
+    const w = await world();
+    const now = Date.now();
+    w.devbox.sessions.upsert({
+      sessionId: GSE_A,
+      backendKind: "goose-acp",
+      backendEndpoint: "http://127.0.0.1:3000",
+      label: "remote worker on devbox",
+    });
+    expect(w.cloudbox.sessions.get(GSE_CLOUD_WORKER)?.pullSources).toEqual(["chat-reply"]);
+
+    await tick(w.cloudPoller);
+    bankOrInsertSwarmMessage(
+      w.devbox,
+      {
+        msgId: "msg_e2e_worker_to_worker",
+        fromSession: GSE_A,
+        toSession: GSE_CLOUD_WORKER,
+        channel: null,
+        kind: "chat",
+        priority: "normal",
+        replyTo: null,
+        payload: "worker-to-worker ping",
+        allowRemoteGoose: true,
+      },
+      now,
+    );
+
+    await w.devArbiter.processOnce();
+    expect(w.devbox.swarm.getByMsgId("msg_e2e_worker_to_worker")).toMatchObject({
+      state: "handed_off",
+      verifyFamily: "relayed",
+    });
+
+    await tick(w.cloudPoller);
+    expect(relayRow(w, "msg_e2e_worker_to_worker")).toEqual({ status: "delivered", reason: null });
+    expect(w.cloudbox.swarm.getByMsgId("msg_e2e_worker_to_worker")).toMatchObject({
+      fromSession: GSE_A,
+      toSession: GSE_CLOUD_WORKER,
+      state: "queued",
+      payload: "worker-to-worker ping",
+    });
   });
 
   it("a worker refusal fails the send at once (cloudbox does not accept devbox)", async () => {
@@ -326,17 +396,17 @@ describe("cross-machine relay end to end", () => {
     const w = await world();
     await tick(w.cloudPoller);
     w.loseNextRelayResponse = true;
-    send(w, "msg_e2e_5", PULL_TARGET);
+    send(w, "msg_e2e_5", PULL_CLOSED);
     await w.devArbiter.processOnce();
     // The worker stored it; devbox thinks the attempt failed and will retry.
     expect(w.devbox.swarm.getByMsgId("msg_e2e_5")).toMatchObject({ state: "queued", attempts: 1 });
 
-    await tick(w.cloudPoller); // cloudbox refuses (remote_not_accepted) before devbox retries
+    await tick(w.cloudPoller); // cloudbox refuses (no_mailbox) before devbox retries
     await tick(w.devPoller); // the failure item reaches devbox while its row is still queued
 
     expect(w.devbox.swarm.getByMsgId("msg_e2e_5")!.state).toBe("failed");
     expect(devNotices(w)).toHaveLength(1);
-    expect(devNotices(w)[0]!.payload).toContain("accepts swarm messages from its own machine only");
+    expect(devNotices(w)[0]!.payload).toContain("has no swarm mailbox");
   });
 
   it("a lost ack is re-handed after the lease and acked as a duplicate, without a second row", async () => {
