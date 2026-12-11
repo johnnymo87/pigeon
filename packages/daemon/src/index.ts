@@ -39,6 +39,7 @@ import { OutboxSender } from "./worker/outbox-sender";
 import { SwarmArbiter } from "./swarm/arbiter";
 import { PermanentDeliveryError } from "./swarm/envelope";
 import { AlertDrainer, DEFAULT_DRAIN_INTERVAL_MS, type AlertDrainerNotifier } from "./swarm/alert-drainer";
+import { DeliveryWatchdog, DEFAULT_WATCHDOG_INTERVAL_MS } from "./swarm/delivery-watchdog";
 import { ingestWorkerCommand } from "./worker/command-ingest";
 import { autoAttach, INHERIT_WHICH_TIMEOUT_MS } from "./worker/launch-ingest";
 import {
@@ -865,6 +866,20 @@ if (remoteTurnRelay) {
 
 swarmArbiter.start(500);
 console.log("[pigeon-daemon] swarm arbiter started (interval=500ms)");
+
+const deliveryWatchdog = new DeliveryWatchdog({
+  storage,
+  notifier,
+  isReceiptPending: (msgId: string) =>
+    Boolean(storage.gooseInflight.get("swarm:" + msgId)) ||
+    Boolean(gooseRunners?.isSwarmPending(msgId)),
+  log: (msg, fields) =>
+    console.log(`[delivery-watchdog] ${msg}`, fields ? JSON.stringify(fields) : ""),
+});
+deliveryWatchdog.start(DEFAULT_WATCHDOG_INTERVAL_MS);
+console.log("[pigeon-daemon] delivery watchdog started", JSON.stringify({
+  intervalMs: DEFAULT_WATCHDOG_INTERVAL_MS,
+}));
 
 // Operational alert drainer: sends queued operational alerts to the chat.
 // Note on notifier capability gate: sendPlainAlert is optional on StopNotifier. On a host
