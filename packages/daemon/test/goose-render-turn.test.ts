@@ -154,6 +154,57 @@ describe("renderHookTurn", () => {
     });
   });
 
+  it("renders cancel_reason on cancelled turns with fallback when empty", () => {
+    expect(
+      renderHookTurn({
+        stop_reason: "cancelled",
+        cancel_reason: "stall-watch timeout",
+        final_text: null,
+      }),
+    ).toEqual({
+      message: "Turn cancelled (stall-watch timeout).",
+      event: "Stop",
+      errorKind: undefined,
+    });
+
+    expect(
+      renderHookTurn({
+        stop_reason: "cancelled",
+        honk_reason: "cancelled",
+        cancel_reason: "stall-watch timeout",
+        final_text: "",
+      }),
+    ).toEqual({
+      message: "Turn cancelled (stall-watch timeout).",
+      event: "Stop",
+      errorKind: undefined,
+    });
+
+    expect(
+      renderHookTurn({
+        stop_reason: "cancelled",
+        cancel_reason: "stall-watch timeout",
+        final_text: "Partial work",
+      }),
+    ).toEqual({
+      message: "Partial work\n\n(cancelled: stall-watch timeout)",
+      event: "Stop",
+      errorKind: undefined,
+    });
+
+    expect(
+      renderHookTurn({
+        stop_reason: "cancelled",
+        cancel_reason: "   ",
+        final_text: null,
+      }),
+    ).toEqual({
+      message: "Turn cancelled.",
+      event: "Stop",
+      errorKind: undefined,
+    });
+  });
+
   it("renders upstream_restart", () => {
     const res = renderHookTurn({
       stop_reason: "cancelled",

@@ -76,6 +76,7 @@ export interface HookTurnEndedEvent {
   at_ms?: number;
   stop_reason?: string | null;
   honk_reason?: string | null;
+  cancel_reason?: string | null;
   final_text?: string | null;
   final_text_truncated?: boolean | null;
   error?: string | null;
@@ -111,10 +112,20 @@ export function renderHookTurn(
   const body = hasText ? formatCappedBody(ev.final_text!, ev.final_text_truncated) : undefined;
   const detail = honkReasonDetail(ev.stop_reason, ev.honk_reason);
   const errText = typeof ev.error === "string" && ev.error !== "" ? ev.error : undefined;
+  const cancelReason =
+    typeof ev.cancel_reason === "string" && ev.cancel_reason.trim() !== ""
+      ? ev.cancel_reason.trim()
+      : undefined;
 
   let message: string;
   if (isCancelled) {
-    message = body !== undefined ? `${body}\n\n(cancelled)` : "Turn cancelled.";
+    if (body !== undefined) {
+      message = cancelReason
+        ? `${body}\n\n(cancelled: ${cancelReason})`
+        : `${body}\n\n(cancelled)`;
+    } else {
+      message = cancelReason ? `Turn cancelled (${cancelReason}).` : "Turn cancelled.";
+    }
   } else if (body === undefined) {
     if (detail) {
       message = errText ? `${detail}\n\n${errText}` : detail;

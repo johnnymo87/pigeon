@@ -2322,6 +2322,55 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
       });
     });
 
+    it("extracts cancelReason from _meta.honk.cancel_reason and sends _meta.honk.reason on honk cancel", async () => {
+      const peer = new FakePeer();
+      let promptId: unknown;
+      peer.onRequest = (msg, p) => {
+        if (msg.method === "initialize") {
+          p.reply(msg.id, {
+            protocolVersion: 1,
+            agentCapabilities: {},
+            _meta: { honk: { protocol: 1, version: "0.1.0" } },
+          });
+        } else if (msg.method === "session/prompt") {
+          promptId = msg.id;
+        }
+      };
+      const client = makeClient(peer);
+      await client.connect();
+      const p = client.prompt("ses-1", "hello");
+      await new Promise((r) => setTimeout(r, 10));
+      client.cancel("ses-1", "pigeon /kill");
+      expect(peer.sent).toContainEqual({
+        jsonrpc: "2.0",
+        method: "session/cancel",
+        params: { sessionId: "ses-1", _meta: { honk: { reason: "pigeon /kill" } } },
+      });
+      peer.reply(promptId, {
+        stopReason: "cancelled",
+        _meta: { honk: { cancel_reason: "pigeon /kill" } },
+      });
+      const receipt = await p;
+      expect(receipt).toEqual({
+        kind: "receipt",
+        stopReason: "cancelled",
+        cancelReason: "pigeon /kill",
+      });
+    });
+
+    it("omits _meta.honk.reason on cancel against bare goose", async () => {
+      const peer = new FakePeer();
+      autoHandshake(peer);
+      const client = makeClient(peer);
+      await client.connect();
+      client.cancel("ses-bare", "pigeon /kill");
+      expect(peer.sent[peer.sent.length - 1]).toEqual({
+        jsonrpc: "2.0",
+        method: "session/cancel",
+        params: { sessionId: "ses-bare" },
+      });
+    });
+
     it("records features and supportsResumeOnly = true when initialize response carries _meta.honk.features containing 'resume_only'", async () => {
       const peer = new FakePeer();
       peer.onRequest = (msg, p) => {

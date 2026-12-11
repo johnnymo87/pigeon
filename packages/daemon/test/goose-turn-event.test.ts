@@ -286,6 +286,22 @@ describe("POST /goose/turn-event", () => {
     expect(restartRow).not.toBeNull();
     const restartPayload = JSON.parse(restartRow!.payload);
     expect(restartPayload.messages[0].text).toContain("goose restarted and the turn was cancelled.");
+
+    // Cancelled turn with cancel_reason and no text
+    const resCancelReason = await postTurnEvent(app, {
+      v: 1,
+      type: "turn.ended",
+      session_id: "goose-sess-1",
+      upstream_id: "hk3_7-15",
+      stop_reason: "cancelled",
+      cancel_reason: "stall-watch timeout",
+      final_text: null,
+    });
+    expect(resCancelReason.status).toBe(202);
+    const reasonRow = storage!.outbox.getByNotificationId(`s:${gseId}:h-hk3_7-15`);
+    expect(reasonRow).not.toBeNull();
+    const reasonPayload = JSON.parse(reasonRow!.payload);
+    expect(reasonPayload.messages[0].text).toContain("Turn cancelled (stall-watch timeout).");
   });
 
   it("own-turn skip via an in-flight row for the crid; and via an existing outbox row s:<gse>:<crid>; foreign crid not skipped", async () => {

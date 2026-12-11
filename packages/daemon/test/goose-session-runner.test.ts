@@ -1456,6 +1456,30 @@ describe("GooseSessionRunner liveness probing", () => {
       expect(runner.isBusy()).toBe(false);
     });
 
+    it("reports cancelReason when a turn is cancelled with a caller reason", async () => {
+      const { runner, client, stops } = makeRunner();
+      client.isHonk = true;
+      await runner.deliver("c1", "build");
+      client.finishTurn("cancelled", { cancelReason: "stall-watch timeout" });
+      await runner.settled();
+
+      expect(stops).toHaveLength(1);
+      expect(stops[0]!.message).toBe("Turn cancelled (stall-watch timeout).");
+      expect(runner.isBusy()).toBe(false);
+    });
+
+    it("appends cancelReason to partial text when a turn is cancelled mid-stream", async () => {
+      const { runner, client, stops } = makeRunner();
+      client.isHonk = true;
+      await runner.deliver("c1", "build");
+      client.finishTurn("cancelled", { text: "Partial work", cancelReason: "honk /cancel" });
+      await runner.settled();
+
+      expect(stops).toHaveLength(1);
+      expect(stops[0]!.message).toBe("Partial work\n\n(cancelled: honk /cancel)");
+      expect(runner.isBusy()).toBe(false);
+    });
+
     it("retries connect with backoff when honkd is restarting, and delivers exactly one receipt upon reconnecting", async () => {
       const sleepDelays: number[] = [];
       const { runner, client, stops } = makeRunner({
