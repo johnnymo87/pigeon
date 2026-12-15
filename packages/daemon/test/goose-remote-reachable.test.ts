@@ -471,4 +471,29 @@ describe("createMarkGooseRemoteReachable", () => {
     expect(registerMock).toHaveBeenCalledTimes(1);
     expect(s.sessions.get("gse_helper_methods")!.pullSources).toEqual(["chat-reply", "swarm", "swarm-remote"]);
   });
+
+  it("forget(sessionId) clears per-lifetime cache so a re-created session re-registers", async () => {
+    const s = storage!;
+    s.sessions.upsert({
+      sessionId: "gse_recreated",
+      backendKind: GOOSE_BACKEND_KIND,
+      backendEndpoint: "ws://localhost:1/acp",
+      notify: false,
+    });
+
+    const registerMock = vi.fn().mockResolvedValue({ ok: true });
+    const mark = createMarkGooseRemoteReachable({
+      sessions: s.sessions,
+      register: registerMock,
+    });
+
+    expect(await mark.register("gse_recreated")).toEqual({ marked: false, registered: true });
+    expect(await mark.register("gse_recreated")).toEqual({ marked: false, registered: "cached" });
+    expect(registerMock).toHaveBeenCalledTimes(1);
+
+    mark.forget("gse_recreated");
+
+    expect(await mark.register("gse_recreated")).toEqual({ marked: false, registered: true });
+    expect(registerMock).toHaveBeenCalledTimes(2);
+  });
 });

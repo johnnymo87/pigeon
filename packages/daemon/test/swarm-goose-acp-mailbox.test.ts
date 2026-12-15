@@ -3,7 +3,9 @@ import { createApp } from "../src/app";
 import { openStorageDb, type StorageDb } from "../src/storage/database";
 import { registerGooseSession } from "../src/goose/register-session";
 import { GOOSE_BACKEND_KIND } from "../src/goose/backend-kind";
+import { createMarkGooseRemoteReachable } from "../src/goose/remote-reachable";
 import { notifySenderOfFailure } from "../src/swarm/notify-sender";
+import { processRelayItems } from "../src/swarm/relay-receiver";
 
 describe("goose-acp swarm mailbox (Task A1)", () => {
   let storage: StorageDb | null = null;
@@ -943,5 +945,271 @@ describe("Task A5: delivery.failed to gse_ senders and pull_sources in GET /sess
     const defaultSources = body.sessions.find((sess) => sess.session_id === "ses_default_sources");
     expect(defaultSources).toBeDefined();
     expect(defaultSources!.pull_sources).toEqual(["chat-reply"]);
+  });
+});
+
+describe("POST /goose/swarm-mailbox cross-machine registration (pigeon-whix)", () => {
+  let storage: StorageDb | null = null;
+
+  afterEach(() => {
+    if (storage) {
+      storage.db.close();
+      storage = null;
+    }
+  });
+
+  function flushMicrotasks(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  it("registers a newly created mailbox with the worker non-blockingly and accepts inbound cross-machine relay without outbound contact", async () => {
+    storage = openStorageDb(":memory:");
+    let resolveRegister!: (val: { ok: boolean }) => void;
+    const registerMock = vi.fn(
+      () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveRegister = resolve;
+        }),
+    );
+    const mark = createMarkGooseRemoteReachable({
+      sessions: storage.sessions,
+      register: registerMock,
+    });
+    const app = createApp(storage, {
+      machineId: "cloudbox",
+      nowFn: () => 1_000,
+      markGooseRemoteReachable: mark,
+    });
+
+    // POST /goose/swarm-mailbox must return 200 BEFORE worker registration resolves (non-blocking)
+    const res = await app(
+      new Request("http://localhost/goose/swarm-mailbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: "20261215_chat1",
+          endpoint: "ws://127.0.0.1:4080/acp",
+          label: "honk chat test",
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      session_id: string;
+      created: boolean;
+      notify: boolean;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.created).toBe(true);
+    expect(body.notify).toBe(false);
+    expect(body.session_id).toMatch(/^gse_/);
+
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(1);
+    expect(registerMock).toHaveBeenCalledWith(body.session_id, "honk chat test", expect.any(AbortSignal));
+
+    // Finish the deferred registration
+    resolveRegister({ ok: true });
+    await flushMicrotasks();
+
+    // Row stays notify: false and pull_sources has ["chat-reply", "swarm"] (no swarm-remote needed)
+    const row = storage.sessions.get(body.session_id)!;
+    expect(row.notify).toBe(false);
+    expect(row.pullSources).toEqual(["chat-reply", "swarm"]);
+
+    // Inbound cross-machine relay is accepted immediately with zero prior outbound contact
+    const acks = await processRelayItems(
+      {
+        storage,
+        selfMachineId: "cloudbox",
+        acceptFrom: ["devbox"],
+        nowFn: () => 2_000,
+        log: () => {},
+      },
+      [
+        {
+          item: "message",
+          from_machine: "devbox",
+          msg_id: "msg_remote_to_chat_1",
+          from: "gse_remote_sender_0001",
+          to: body.session_id,
+          kind: "chat",
+          priority: "normal",
+          reply_to: null,
+          payload: "hello fresh honk chat",
+          deliver_at: null,
+          expires_at: null,
+          ref: null,
+        },
+      ],
+    );
+    expect(acks).toEqual([
+      { from_machine: "devbox", msg_id: "msg_remote_to_chat_1", outcome: "delivered" },
+    ]);
+    const swarmRow = storage.swarm.getByMsgId("msg_remote_to_chat_1");
+    expect(swarmRow).not.toBeNull();
+    expect(swarmRow!.toSession).toBe(body.session_id);
+    expect(swarmRow!.payload).toBe("hello fresh honk chat");
+  });
+
+  it("is best-effort: returns 200 even if registration rejects, throws synchronously, or returns ok:false", async () => {
+    storage = openStorageDb(":memory:");
+    const throwingMark = {
+      register: vi.fn(() => {
+        throw new Error("sync boom");
+      }),
+      forget: vi.fn(),
+    };
+    const app1 = createApp(storage, {
+      machineId: "cloudbox",
+      nowFn: () => 1_000,
+      markGooseRemoteReachable: throwingMark,
+    });
+
+    const res1 = await app1(
+      new Request("http://localhost/goose/swarm-mailbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: "20261215_sync_throw",
+          endpoint: "ws://127.0.0.1:4080/acp",
+        }),
+      }),
+    );
+    expect(res1.status).toBe(200);
+    await flushMicrotasks();
+    expect(throwingMark.register).toHaveBeenCalledTimes(1);
+
+    const rejectingMark = {
+      register: vi.fn().mockRejectedValue(new Error("async boom")),
+      forget: vi.fn(),
+    };
+    const app2 = createApp(storage, {
+      machineId: "cloudbox",
+      nowFn: () => 1_000,
+      markGooseRemoteReachable: rejectingMark,
+    });
+    const res2 = await app2(
+      new Request("http://localhost/goose/swarm-mailbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: "20261215_async_reject",
+          endpoint: "ws://127.0.0.1:4080/acp",
+        }),
+      }),
+    );
+    expect(res2.status).toBe(200);
+    await flushMicrotasks();
+    expect(rejectingMark.register).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not register when POST /goose/swarm-mailbox fails validation (400 or 409)", async () => {
+    storage = openStorageDb(":memory:");
+    const registerMock = vi.fn().mockResolvedValue({ ok: true });
+    const mark = createMarkGooseRemoteReachable({
+      sessions: storage.sessions,
+      register: registerMock,
+    });
+    const app = createApp(storage, {
+      machineId: "cloudbox",
+      nowFn: () => 1_000,
+      markGooseRemoteReachable: mark,
+    });
+
+    const res400 = await app(
+      new Request("http://localhost/goose/swarm-mailbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: "gse_not_a_goose_id",
+          endpoint: "ws://127.0.0.1:4080/acp",
+        }),
+      }),
+    );
+    expect(res400.status).toBe(400);
+    await flushMicrotasks();
+    expect(registerMock).not.toHaveBeenCalled();
+  });
+
+  it("caches per daemon lifetime, retries after failure, re-registers after daemon restart, and re-registers after delete+recreate", async () => {
+    storage = openStorageDb(":memory:");
+    const registerMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: "worker down" })
+      .mockResolvedValue({ ok: true });
+
+    const mark1 = createMarkGooseRemoteReachable({
+      sessions: storage.sessions,
+      register: registerMock,
+      log: () => {},
+    });
+    const app1 = createApp(storage, {
+      machineId: "cloudbox",
+      nowFn: () => 1_000,
+      markGooseRemoteReachable: mark1,
+    });
+
+    const req = () =>
+      new Request("http://localhost/goose/swarm-mailbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: "20261215_lifecycle",
+          endpoint: "ws://127.0.0.1:4080/acp",
+        }),
+      });
+
+    // 1. Initial creation: worker fails -> not cached
+    const r1 = await app1(req());
+    const b1 = (await r1.json()) as { session_id: string; created: boolean };
+    expect(b1.created).toBe(true);
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(1);
+
+    // 2. Repeat call (created: false): retries because first attempt failed -> succeeds & caches
+    const r2 = await app1(req());
+    const b2 = (await r2.json()) as { session_id: string; created: boolean };
+    expect(b2.created).toBe(false);
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(2);
+
+    // 3. Third call in same daemon lifetime: cached -> no worker call
+    await app1(req());
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(2);
+
+    // 4. Delete row and re-create in SAME daemon lifetime: created:true forgets cache -> re-registers
+    storage.sessions.delete(b1.session_id);
+    const r4 = await app1(req());
+    const b4 = (await r4.json()) as { session_id: string; created: boolean };
+    expect(b4.created).toBe(true);
+    expect(b4.session_id).toBe(b1.session_id);
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(3);
+
+    // 5. Simulated daemon restart (fresh markGooseRemoteReachable, same SQLite DB):
+    //    repeat call (created: false) re-registers once and caches again.
+    const mark2 = createMarkGooseRemoteReachable({
+      sessions: storage.sessions,
+      register: registerMock,
+      log: () => {},
+    });
+    const app2 = createApp(storage, {
+      machineId: "cloudbox",
+      nowFn: () => 2_000,
+      markGooseRemoteReachable: mark2,
+    });
+    const r5 = await app2(req());
+    const b5 = (await r5.json()) as { created: boolean };
+    expect(b5.created).toBe(false);
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(4);
+
+    // 6. Second call after restart is cached again
+    await app2(req());
+    await flushMicrotasks();
+    expect(registerMock).toHaveBeenCalledTimes(4);
   });
 });
