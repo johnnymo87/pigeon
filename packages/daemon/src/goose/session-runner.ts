@@ -2750,6 +2750,33 @@ export class GooseSessionRunner {
     return this.queue.some((i) => i.commandId === cmdId);
   }
 
+  /**
+   * Remove queued (not active/sent) items by commandId — used by
+   * `POST /goose/sessions/:id/queue/ack` so messages steered by hand via
+   * `honk steer` are not drained again as duplicates when the turn ends.
+   */
+  dismissQueued(commandIds: readonly string[]): string[] {
+    if (commandIds.length === 0 || this.queue.length === 0) return [];
+    const want = new Set(commandIds);
+    const removed: string[] = [];
+    const kept: QueuedItem[] = [];
+    for (const item of this.queue) {
+      if (want.has(item.commandId)) {
+        removed.push(item.commandId);
+      } else {
+        kept.push(item);
+      }
+    }
+    if (removed.length > 0) {
+      this.queue.length = 0;
+      this.queue.push(...kept);
+      if (this.queue.length === 0) {
+        this.clearDrainFallbackTimer();
+      }
+    }
+    return removed;
+  }
+
   close(): void {
     this.closed = true;
     this.cancelSleep();
@@ -2924,6 +2951,16 @@ export class GooseRunnerRegistry {
   /** Queue snapshot for a live runner if one exists. */
   queueStatus(sessionId: string): GooseQueueSnapshot | undefined {
     return this.runners.get(sessionId)?.queueStatus();
+  }
+
+  /** True when a live runner confirms pigeon owns the session's active run. */
+  ownsActiveRun(sessionId: string): boolean {
+    return Boolean(this.runners.get(sessionId)?.ownsActiveRun());
+  }
+
+  /** Remove queued items from a live runner by commandId (no-op if no runner). */
+  dismissQueued(sessionId: string, commandIds: readonly string[]): string[] {
+    return this.runners.get(sessionId)?.dismissQueued(commandIds) ?? [];
   }
 
   /** Sessions with a turn in flight — used to warn the human on shutdown. */

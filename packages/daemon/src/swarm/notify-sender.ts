@@ -8,6 +8,10 @@ import { bankOrInsertSwarmMessage } from "./bank-or-insert";
  *  message that itself fails must NOT spawn another notification. */
 export const DELIVERY_FAILED_KIND = "delivery.failed";
 
+/** Kind used for non-terminal notices sent back to a sender when swarm mail
+ *  has waited past the threshold behind a turn pigeon cannot steer into. */
+export const DELIVERY_DELAYED_KIND = "delivery.delayed";
+
 /**
  * What we actually OBSERVED about the payload in the target's transcript at
  * the moment we gave up. This is the discriminator for the sender-facing
@@ -195,4 +199,32 @@ export function notifySenderOfFailure(
       `[notify-sender] delivery.failed refused for ${failed.fromSession}: ${result.error}`,
     );
   }
+}
+
+export function formatDelayedNotice(opts: {
+  msgIds: readonly string[];
+  toSession: string;
+  backendSessionId: string;
+  waitDuration: string;
+}): string {
+  const { msgIds, toSession, backendSessionId, waitDuration } = opts;
+  const targetDesc =
+    backendSessionId && backendSessionId !== toSession
+      ? `${toSession} (goose ${backendSessionId})`
+      : toSession;
+  const steerTarget = backendSessionId || toSession;
+  if (msgIds.length === 1) {
+    return (
+      `DELIVERY DELAYED: your swarm message ${msgIds[0]} to ${targetDesc} ` +
+      `has been queued for ${waitDuration} behind a turn pigeon cannot steer into. ` +
+      `It will deliver when that turn ends. ` +
+      `To slip a message into the running turn by hand: honk steer ${steerTarget} "<text>"`
+    );
+  }
+  return (
+    `DELIVERY DELAYED: ${msgIds.length} swarm messages (${msgIds.join(", ")}) to ${targetDesc} ` +
+    `have been queued (oldest ${waitDuration}) behind a turn pigeon cannot steer into. ` +
+    `They will deliver when that turn ends. ` +
+    `To slip a message into the running turn by hand: honk steer ${steerTarget} "<text>"`
+  );
 }

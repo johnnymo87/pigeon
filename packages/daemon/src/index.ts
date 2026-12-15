@@ -873,6 +873,8 @@ const deliveryWatchdog = new DeliveryWatchdog({
   isReceiptPending: (msgId: string) =>
     Boolean(storage.gooseInflight.get("swarm:" + msgId)) ||
     Boolean(gooseRunners?.isSwarmPending(msgId)),
+  isTargetSteerable: (sessionId: string) =>
+    Boolean(gooseRunners?.ownsActiveRun(sessionId)),
   log: (msg, fields) =>
     console.log(`[delivery-watchdog] ${msg}`, fields ? JSON.stringify(fields) : ""),
 });
@@ -1043,6 +1045,13 @@ const app = createApp(storage, {
   swarmRelaySend: config.swarmRelaySend,
   remoteLaunch: remoteLaunchRequester,
   gooseQueueStatus: gooseRunners ? (sid) => gooseRunners.queueStatus(sid) : undefined,
+  goosePrompt: gooseRunners
+    ? (session, commandId, prompt) =>
+        gooseRunners.get(session).deliver(commandId, prompt, { origin: "chat" })
+    : undefined,
+  gooseDismissQueued: gooseRunners
+    ? (sid, cmdIds) => gooseRunners.dismissQueued(sid, cmdIds)
+    : undefined,
   lookupGooseModel: (backendSessionId) => lookupGooseSessionModel(backendSessionId),
   onGooseTurnEvent: remoteTurnRelay ? (ev) => remoteTurnRelay.onTurnEvent(ev) : undefined,
   sessionRename: {

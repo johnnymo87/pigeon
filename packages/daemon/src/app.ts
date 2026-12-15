@@ -1,9 +1,13 @@
 import type { StorageDb } from "./storage/database";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { GOOSE_BACKEND_KIND } from "./goose/backend-kind.js";
 import { registerGooseSession } from "./goose/register-session.js";
 import { ensureGooseSwarmMailbox } from "./goose/swarm-mailbox.js";
-import { sanitiseIdPart, type GooseQueueSnapshot } from "./goose/session-runner.js";
+import {
+  sanitiseIdPart,
+  type DeliverOutcome,
+  type GooseQueueSnapshot,
+} from "./goose/session-runner.js";
 import { renderHookTurn, capText, type HookTurnEndedEvent } from "./goose/render-turn.js";
 import { parseGooseUsage } from "./goose/usage-footer.js";
 import { isNotifyPolicy, NOTIFY_POLICIES, type NotifyPolicy } from "./storage/session-origin-repo";
@@ -24,6 +28,7 @@ import {
   backendSessionIdOf,
   normalizePullSource,
   type QuestionInfoData,
+  type SessionRecord,
 } from "./storage/types";
 import { checkAuth } from "./auth";
 import { payloadHasCloseTag } from "./swarm/envelope";
@@ -358,6 +363,20 @@ export interface AppOptions {
    * Used by `POST /swarm/send` and `GET /swarm/queue` (pigeon-76dr).
    */
   gooseQueueStatus?: (sessionId: string) => GooseQueueSnapshot | undefined;
+  /**
+   * Deliver a prompt to a registered goose-acp session as a pigeon-owned turn
+   * (`POST /goose/sessions/:id/prompt`, pigeon-j1x8).
+   */
+  goosePrompt?: (
+    session: SessionRecord,
+    commandId: string,
+    prompt: string,
+  ) => Promise<DeliverOutcome>;
+  /**
+   * Dismiss queued (non-active) items from a live goose runner
+   * (`POST /goose/sessions/:id/queue/ack`, pigeon-j1x8).
+   */
+  gooseDismissQueued?: (sessionId: string, commandIds: readonly string[]) => string[];
   /**
    * The worker's `GET /sessions/remote`, for `GET /swarm/remote-sessions` (pigeon-k0qn.9).
    * Absent on a host with no worker connection; the route then answers 503 `no_worker`.
@@ -839,6 +858,24 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
     // Placeholders are "-" so the fields are always present and greppable. (pigeon-2z5w)
     console.log(`[stop] queued sessionId=${sessionId} event=${event} notificationId=${notificationId} origin=${resolved.origin ?? "-"} policy=${effectivePolicy ?? "-"} label=${displayName({ title: effectiveTitle, label: label || session.label, boundTopicKey: session.boundTopicKey, sessionId })}`);
     return Response.json({ ok: true, deliveryState: "queued", notificationId }, { status: 202 });
+  }
+
+  // Bounded in-memory idempotency cache for POST /goose/sessions/:id/prompt so
+  // a retried launch after a fast turn completion (even on notify=false) does
+  // not re-send the launch prompt (pigeon-j1x8).
+  const RECENT_LAUNCH_PROMPT_TTL_MS = 15 * 60 * 1000;
+  const RECENT_LAUNCH_PROMPT_MAX = 1000;
+  const recentLaunchPrompts = new Map<string, number>();
+
+  function pruneRecentLaunchPrompts(now: number): void {
+    for (const [k, exp] of recentLaunchPrompts) {
+      if (exp <= now) recentLaunchPrompts.delete(k);
+    }
+    while (recentLaunchPrompts.size > RECENT_LAUNCH_PROMPT_MAX) {
+      const oldest = recentLaunchPrompts.keys().next().value;
+      if (oldest === undefined) break;
+      recentLaunchPrompts.delete(oldest);
+    }
   }
 
   return async function handleRequest(request: Request): Promise<Response> {
@@ -2122,6 +2159,318 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           // response rather than silent.
           backend_session_id: sessionId,
           backend: GOOSE_BACKEND_KIND,
+        });
+      }
+
+      if (
+        request.method === "POST" &&
+        url.pathname.startsWith("/goose/sessions/") &&
+        url.pathname.endsWith("/prompt")
+      ) {
+        if (request.headers.get("origin") !== null) {
+          return Response.json(
+            {
+              error: "browser_request_refused",
+              detail: "requests carrying an Origin header are refused",
+            },
+            { status: 403 },
+          );
+        }
+        const contentType = (request.headers.get("content-type") ?? "")
+          .split(";")[0]!
+          .trim()
+          .toLowerCase();
+        if (contentType !== "application/json") {
+          return Response.json(
+            { error: "invalid", detail: "Content-Type must be application/json" },
+            { status: 415 },
+          );
+        }
+        if (!options.goosePrompt) {
+          return Response.json(
+            {
+              error: "goose_unavailable",
+              detail: "goose runner is not configured on this daemon",
+            },
+            { status: 503 },
+          );
+        }
+
+        let sessionId: string;
+        try {
+          sessionId = decodeURIComponent(
+            url.pathname.slice("/goose/sessions/".length, -"/prompt".length),
+          );
+        } catch {
+          return Response.json({ error: "invalid session id encoding" }, { status: 400 });
+        }
+        if (!sessionId || sessionId.includes("/")) {
+          return Response.json({ error: "session id is required" }, { status: 400 });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await readJsonBody(request);
+        } catch {
+          return Response.json({ error: "invalid JSON body" }, { status: 400 });
+        }
+        if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+          return Response.json({ error: "body must be an object" }, { status: 400 });
+        }
+        const body = rawBody as Record<string, unknown>;
+
+        const prompt = typeof body.prompt === "string" ? body.prompt : "";
+        if (!prompt.trim()) {
+          return Response.json({ error: "prompt is required" }, { status: 400 });
+        }
+
+        let clientId: string | undefined;
+        if (body.client_id !== undefined && body.client_id !== null) {
+          if (typeof body.client_id !== "string") {
+            return Response.json({ error: "client_id must be a string" }, { status: 400 });
+          }
+          const trimmed = body.client_id.trim();
+          if (!trimmed || trimmed.length > 128 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+            return Response.json(
+              { error: "client_id must be 1..128 printable characters" },
+              { status: 400 },
+            );
+          }
+          clientId = trimmed;
+        }
+
+        const session = storage.sessions.get(sessionId);
+        if (!session) {
+          return Response.json(
+            { error: "session_not_found", detail: `unknown session ${sessionId}` },
+            { status: 404 },
+          );
+        }
+        if (session.backendKind !== GOOSE_BACKEND_KIND) {
+          return Response.json(
+            {
+              error: "not_goose_session",
+              detail: `session ${sessionId} is ${session.backendKind ?? "not goose-acp"}`,
+            },
+            { status: 409 },
+          );
+        }
+        if (!session.backendEndpoint) {
+          return Response.json(
+            {
+              error: "no_endpoint",
+              detail: `goose session ${sessionId} has no backend endpoint`,
+            },
+            { status: 409 },
+          );
+        }
+
+        const now = nowFn();
+        const commandId = clientId ? `launch:${clientId}` : `launch:${randomUUID()}`;
+        const cacheKey = `${sessionId}\0${commandId}`;
+        if (clientId) {
+          pruneRecentLaunchPrompts(now);
+          const inflightExists = Boolean(storage.gooseInflight.get(commandId));
+          const stopNotificationId = `s:${sessionId}:${sanitiseIdPart(commandId)}`;
+          const completedBefore =
+            recentLaunchPrompts.has(cacheKey) ||
+            Boolean(storage.outbox.getByNotificationId(stopNotificationId));
+          if (!inflightExists && completedBefore) {
+            return Response.json(
+              {
+                ok: true,
+                session_id: sessionId,
+                command_id: commandId,
+                mode: "already-completed",
+              },
+              { status: 202 },
+            );
+          }
+        }
+
+        let outcome: DeliverOutcome;
+        try {
+          outcome = await options.goosePrompt(session, commandId, prompt);
+        } catch (err) {
+          return Response.json(
+            {
+              error: "delivery_failed",
+              detail: err instanceof Error ? err.message : String(err),
+            },
+            { status: 502 },
+          );
+        }
+
+        if (!outcome.ok) {
+          return Response.json(
+            {
+              error: outcome.meta?.mode ?? "delivery_refused",
+              detail: outcome.error ?? "goose delivery refused",
+            },
+            { status: 502 },
+          );
+        }
+
+        if (clientId) {
+          recentLaunchPrompts.set(cacheKey, now + RECENT_LAUNCH_PROMPT_TTL_MS);
+          pruneRecentLaunchPrompts(now);
+        }
+
+        return Response.json(
+          {
+            ok: true,
+            session_id: sessionId,
+            command_id: commandId,
+            mode: outcome.meta?.mode ?? "prompt",
+            ...(outcome.meta?.runId ? { run_id: outcome.meta.runId } : {}),
+          },
+          { status: 202 },
+        );
+      }
+
+      if (
+        request.method === "POST" &&
+        url.pathname.startsWith("/goose/sessions/") &&
+        url.pathname.endsWith("/queue/ack")
+      ) {
+        if (request.headers.get("origin") !== null) {
+          return Response.json(
+            {
+              error: "browser_request_refused",
+              detail: "requests carrying an Origin header are refused",
+            },
+            { status: 403 },
+          );
+        }
+        const contentType = (request.headers.get("content-type") ?? "")
+          .split(";")[0]!
+          .trim()
+          .toLowerCase();
+        if (contentType !== "application/json") {
+          return Response.json(
+            { error: "invalid", detail: "Content-Type must be application/json" },
+            { status: 415 },
+          );
+        }
+
+        let rawId: string;
+        try {
+          rawId = decodeURIComponent(
+            url.pathname.slice("/goose/sessions/".length, -"/queue/ack".length),
+          );
+        } catch {
+          return Response.json({ error: "invalid session id encoding" }, { status: 400 });
+        }
+        if (!rawId || rawId.includes("/")) {
+          return Response.json({ error: "session id is required" }, { status: 400 });
+        }
+
+        let rawBody: unknown;
+        try {
+          rawBody = await readJsonBody(request);
+        } catch {
+          return Response.json({ error: "invalid JSON body" }, { status: 400 });
+        }
+        if (!rawBody || typeof rawBody !== "object" || Array.isArray(rawBody)) {
+          return Response.json({ error: "body must be an object" }, { status: 400 });
+        }
+        const body = rawBody as Record<string, unknown>;
+
+        const normalizedIds: string[] = [];
+        const seen = new Set<string>();
+        const pushId = (cmdId: string) => {
+          if (!seen.has(cmdId)) {
+            seen.add(cmdId);
+            normalizedIds.push(cmdId);
+          }
+        };
+
+        if (body.msg_ids !== undefined) {
+          if (!Array.isArray(body.msg_ids)) {
+            return Response.json({ error: "msg_ids must be an array of strings" }, { status: 400 });
+          }
+          for (const item of body.msg_ids) {
+            if (typeof item !== "string" || !item.trim()) {
+              return Response.json(
+                { error: "msg_ids must contain non-empty strings" },
+                { status: 400 },
+              );
+            }
+            const trimmed = item.trim();
+            pushId(trimmed.startsWith("swarm:") ? trimmed : `swarm:${trimmed}`);
+          }
+        }
+        if (body.command_ids !== undefined) {
+          if (!Array.isArray(body.command_ids)) {
+            return Response.json(
+              { error: "command_ids must be an array of strings" },
+              { status: 400 },
+            );
+          }
+          for (const item of body.command_ids) {
+            if (typeof item !== "string" || !item.trim()) {
+              return Response.json(
+                { error: "command_ids must contain non-empty strings" },
+                { status: 400 },
+              );
+            }
+            pushId(item.trim());
+          }
+        }
+        if (normalizedIds.length === 0 || normalizedIds.length > 100) {
+          return Response.json(
+            { error: "provide between 1 and 100 msg_ids/command_ids" },
+            { status: 400 },
+          );
+        }
+
+        const session =
+          storage.sessions.get(rawId) ?? storage.sessions.getByBackendSessionId(rawId);
+        if (!session) {
+          return Response.json(
+            { error: "session_not_found", detail: `unknown session ${rawId}` },
+            { status: 404 },
+          );
+        }
+        if (session.backendKind !== GOOSE_BACKEND_KIND) {
+          return Response.json(
+            {
+              error: "not_goose_session",
+              detail: `session ${session.sessionId} is ${session.backendKind ?? "not goose-acp"}`,
+            },
+            { status: 409 },
+          );
+        }
+
+        const now = nowFn();
+        const removedFromRunner = new Set(
+          options.gooseDismissQueued?.(session.sessionId, normalizedIds) ?? [],
+        );
+        const dismissed: string[] = [];
+        const notFound: string[] = [];
+
+        for (const cmdId of normalizedIds) {
+          const row = storage.gooseInflight.get(cmdId);
+          let removed = removedFromRunner.has(cmdId);
+          if (row && row.sessionId === session.sessionId && row.state === "queued") {
+            storage.gooseInflight.delete(cmdId);
+            removed = true;
+          }
+          if (removed) {
+            if (cmdId.startsWith("swarm:")) {
+              storage.swarm.markVerified(cmdId.slice(6), now);
+            }
+            dismissed.push(cmdId);
+          } else {
+            notFound.push(cmdId);
+          }
+        }
+
+        return Response.json({
+          ok: true,
+          session_id: session.sessionId,
+          dismissed,
+          not_found: notFound,
         });
       }
 
