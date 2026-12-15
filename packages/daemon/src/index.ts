@@ -873,8 +873,8 @@ const deliveryWatchdog = new DeliveryWatchdog({
   isReceiptPending: (msgId: string) =>
     Boolean(storage.gooseInflight.get("swarm:" + msgId)) ||
     Boolean(gooseRunners?.isSwarmPending(msgId)),
-  isTargetSteerable: (sessionId: string) =>
-    Boolean(gooseRunners?.ownsActiveRun(sessionId)),
+  isTargetBlockedByUnsteerableTurn: (sessionId: string) =>
+    Boolean(gooseRunners?.isBlockedByUnsteerableTurn(sessionId)),
   log: (msg, fields) =>
     console.log(`[delivery-watchdog] ${msg}`, fields ? JSON.stringify(fields) : ""),
 });

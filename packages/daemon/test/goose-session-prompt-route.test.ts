@@ -201,23 +201,36 @@ describe("POST /goose/sessions/:id/prompt (pigeon-j1x8)", () => {
     );
 
     expect(res.status).toBe(202);
-    const body = (await res.json()) as Record<string, unknown>;
-    expect(body).toEqual({
+    const body = (await res.json()) as {
+      ok: boolean;
+      session_id: string;
+      command_id: string;
+      mode: string;
+    };
+    expect(body).toMatchObject({
       ok: true,
       session_id: h.sessionId,
-      command_id: "launch:launch-abc",
       mode: "prompt",
     });
+    expect(body.command_id).toMatch(/^launch:[0-9a-f]{24}$/);
+    const commandId = body.command_id;
+
+    // Launch prompt is mirrored to outbox so the worker's Slack channel shows the task
+    const mirrorRow = h.storage.outbox.getByNotificationId(
+      `m:${h.sessionId}:l-${commandId.replace(/[^A-Za-z0-9_-]/g, "-")}`,
+    );
+    expect(mirrorRow).not.toBeNull();
+    expect(mirrorRow!.payload).toContain("do the long task");
 
     const handle = h.getHandle()!;
     expect(handle.prompts).toHaveLength(1);
     expect(handle.prompts[0]).toEqual({
       sessionId: "20261215_99",
       text: "do the long task",
-      clientReqId: "launch:launch-abc",
+      clientReqId: commandId,
     });
 
-    // 2. honkd turn.started with client_req_ids=["launch:launch-abc"] is ignored as own_turn
+    // 2. honkd turn.started with client_req_ids=[commandId] is ignored as own_turn
     const turnStartedRes = await h.app(
       new Request("http://127.0.0.1/goose/turn-event", {
         method: "POST",
@@ -227,7 +240,7 @@ describe("POST /goose/sessions/:id/prompt (pigeon-j1x8)", () => {
           type: "turn.started",
           session_id: "20261215_99",
           upstream_id: "up-1",
-          client_req_ids: ["launch:launch-abc"],
+          client_req_ids: [commandId],
           prompt_text: "do the long task",
         }),
       }),
@@ -264,9 +277,9 @@ describe("POST /goose/sessions/:id/prompt (pigeon-j1x8)", () => {
     await new Promise((r) => setTimeout(r, 20));
 
     const stopRow = h.storage.outbox.getByNotificationId(
-      `s:${h.sessionId}:launch-launch-abc`,
+      `s:${h.sessionId}:${commandId.replace(/[^A-Za-z0-9_-]/g, "-")}`,
     );
-    expect(stopRow).toBeDefined();
+    expect(stopRow).not.toBeNull();
     expect(stopRow!.payload).toContain("All done with the task.");
 
     // 6. honkd turn.ended is also ignored as own_turn (no duplicate stop)
@@ -279,7 +292,7 @@ describe("POST /goose/sessions/:id/prompt (pigeon-j1x8)", () => {
           type: "turn.ended",
           session_id: "20261215_99",
           upstream_id: "up-1",
-          client_req_ids: ["launch:launch-abc"],
+          client_req_ids: [commandId],
           final_text: "All done with the task.",
         }),
       }),
@@ -322,6 +335,69 @@ describe("POST /goose/sessions/:id/prompt (pigeon-j1x8)", () => {
     expect(r3.status).toBe(202);
     expect(await r3.json()).toMatchObject({ ok: true, mode: "already-completed" });
     expect(h.getHandle()!.prompts).toHaveLength(1);
+
+    h.runners.closeAll();
+    h.storage.db.close();
+  });
+
+  it("collapses concurrent retries with the same client_id and scopes client_id per session", async () => {
+    const h = setupHarness({ notify: true });
+    // Seed a second goose session to verify same client_id doesn't collide across sessions
+    h.storage.sessions.upsert(
+      {
+        sessionId: "gse_launch_worker_2",
+        ppid: 1,
+        pid: 1,
+        startTime: h.getNow(),
+        cwd: "/tmp/work2",
+        label: "launch-worker-2",
+        notify: true,
+        state: "active",
+        backendKind: GOOSE_BACKEND_KIND,
+        backendEndpoint: "ws://127.0.0.1:4739/acp",
+        backendSessionId: "20261215_100",
+      },
+      h.getNow(),
+    );
+
+    // Concurrent calls with the same client_id on session 1
+    const [r1, r2] = await Promise.all([
+      h.app(
+        new Request(`http://127.0.0.1/goose/sessions/${h.sessionId}/prompt`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: "concurrent prompt", client_id: "shared-cid" }),
+        }),
+      ),
+      h.app(
+        new Request(`http://127.0.0.1/goose/sessions/${h.sessionId}/prompt`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: "concurrent prompt", client_id: "shared-cid" }),
+        }),
+      ),
+    ]);
+    expect(r1.status).toBe(202);
+    expect(r2.status).toBe(202);
+    const b1 = (await r1.json()) as { mode: string; command_id: string };
+    const b2 = (await r2.json()) as { mode: string; command_id: string };
+    expect(b1.command_id).toBe(b2.command_id);
+    expect([b1.mode, b2.mode].sort()).toEqual(["already-running", "prompt"]);
+    expect(h.getHandle(h.sessionId)!.prompts).toHaveLength(1);
+
+    // Same client_id on session 2 succeeds with a distinct command_id
+    const rOther = await h.app(
+      new Request("http://127.0.0.1/goose/sessions/gse_launch_worker_2/prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: "other session prompt", client_id: "shared-cid" }),
+      }),
+    );
+    expect(rOther.status).toBe(202);
+    const bOther = (await rOther.json()) as { mode: string; command_id: string };
+    expect(bOther.mode).toBe("prompt");
+    expect(bOther.command_id).not.toBe(b1.command_id);
+    expect(h.getHandle("gse_launch_worker_2")!.prompts).toHaveLength(1);
 
     h.runners.closeAll();
     h.storage.db.close();

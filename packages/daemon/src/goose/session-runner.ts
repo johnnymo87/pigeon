@@ -455,6 +455,7 @@ export class GooseSessionRunner {
   private unconsumedSteerIds = new Map<string, number>();
   private draining = false;
   private steeringQueued = false;
+  private readonly dismissedDuringSteer = new Set<string>();
   private drainFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   private recoveryResolvedOrAttached: Promise<void> | undefined;
   private resolveRecoveryAttached: (() => void) | undefined;
@@ -1284,11 +1285,12 @@ export class GooseSessionRunner {
             "steer",
           )) as { kind?: string; messageId?: string };
         } catch (err) {
-          // Put the batch back at the front; do not retry in a tight loop.
-          this.queue.unshift(...batch);
+          // Put any non-dismissed items back at the front; do not retry in a tight loop.
+          const remaining = batch.filter((i) => !this.dismissedDuringSteer.has(i.commandId));
+          if (remaining.length > 0) this.queue.unshift(...remaining);
           this.log("goose runner: queued swarm steer failed, keeping queued", {
             sessionId: this.sessionId,
-            batchSize: batch.length,
+            batchSize: remaining.length,
             error: err instanceof Error ? err.message : String(err),
           });
           break;
@@ -1301,9 +1303,12 @@ export class GooseSessionRunner {
             this.pruneUnconsumedSteerIds();
             if (this.unconsumedSteerIds.has(messageId)) {
               this.unconsumedSteerIds.delete(messageId);
-              this.queue.unshift(...batch);
-              this.scheduleDrain();
-              this.armDrainFallbackTimer();
+              const remaining = batch.filter((i) => !this.dismissedDuringSteer.has(i.commandId));
+              if (remaining.length > 0) {
+                this.queue.unshift(...remaining);
+                this.scheduleDrain();
+                this.armDrainFallbackTimer();
+              }
               break;
             }
             this.pruneSentSteers();
@@ -1356,13 +1361,17 @@ export class GooseSessionRunner {
           continue;
         }
 
-        // no-active-run: put the batch back at the front and let maybeDrain start a turn.
-        this.queue.unshift(...batch);
-        this.scheduleDrain();
+        // no-active-run: put any non-dismissed items back at the front and let maybeDrain start a turn.
+        const remaining = batch.filter((i) => !this.dismissedDuringSteer.has(i.commandId));
+        if (remaining.length > 0) {
+          this.queue.unshift(...remaining);
+          this.scheduleDrain();
+        }
         break;
       }
     } finally {
       this.steeringQueued = false;
+      this.dismissedDuringSteer.clear();
     }
   }
 
@@ -2751,12 +2760,31 @@ export class GooseSessionRunner {
   }
 
   /**
+   * True when honkd reports an active run on this session that pigeon does not
+   * own (and is not in its brief startup `pending` window), so queued swarm
+   * mail cannot steer automatically and `honk steer` is the manual workaround.
+   */
+  isBlockedByUnsteerableTurn(): boolean {
+    if (!this.isHonk || this.closed || this.suspended || this.drainHeld) return false;
+    if (this.turn && this.ownsActiveRun()) return false;
+    const runState = this.opts.client.runState?.(this.backendSessionId);
+    const ownership = this.opts.client.runOwnership?.(this.backendSessionId);
+    return runState === "running" && ownership !== "own" && ownership !== "pending";
+  }
+
+  /**
    * Remove queued (not active/sent) items by commandId — used by
    * `POST /goose/sessions/:id/queue/ack` so messages steered by hand via
    * `honk steer` are not drained again as duplicates when the turn ends.
    */
   dismissQueued(commandIds: readonly string[]): string[] {
-    if (commandIds.length === 0 || this.queue.length === 0) return [];
+    if (commandIds.length === 0) return [];
+    if (this.steeringQueued) {
+      for (const id of commandIds) {
+        this.dismissedDuringSteer.add(id);
+      }
+    }
+    if (this.queue.length === 0) return [];
     const want = new Set(commandIds);
     const removed: string[] = [];
     const kept: QueuedItem[] = [];
@@ -2772,6 +2800,11 @@ export class GooseSessionRunner {
       this.queue.push(...kept);
       if (this.queue.length === 0) {
         this.clearDrainFallbackTimer();
+      } else {
+        this.scheduleDrain();
+        if (this.turn && this.ownsActiveRun()) {
+          this.scheduleSteerQueued();
+        }
       }
     }
     return removed;
@@ -2953,9 +2986,9 @@ export class GooseRunnerRegistry {
     return this.runners.get(sessionId)?.queueStatus();
   }
 
-  /** True when a live runner confirms pigeon owns the session's active run. */
-  ownsActiveRun(sessionId: string): boolean {
-    return Boolean(this.runners.get(sessionId)?.ownsActiveRun());
+  /** True when a live honkd runner reports an active run that pigeon cannot steer into. */
+  isBlockedByUnsteerableTurn(sessionId: string): boolean {
+    return Boolean(this.runners.get(sessionId)?.isBlockedByUnsteerableTurn());
   }
 
   /** Remove queued items from a live runner by commandId (no-op if no runner). */

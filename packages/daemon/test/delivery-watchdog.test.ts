@@ -203,7 +203,7 @@ describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () =
   it("notifies sender once (batched per target) when swarm mail waits >3 min behind an unsteerable turn", async () => {
     const storage = openStorageDb(":memory:");
     let now = 1_000;
-    let steerable = false;
+    let blockedByUnsteerable = true;
 
     storage.sessions.upsert(
       {
@@ -261,7 +261,7 @@ describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () =
     const watchdog = new DeliveryWatchdog({
       storage,
       isReceiptPending: () => true,
-      isTargetSteerable: () => steerable,
+      isTargetBlockedByUnsteerableTurn: () => blockedByUnsteerable,
       nowFn: () => now,
       log: () => {},
     });
@@ -271,14 +271,14 @@ describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () =
     const s0 = await watchdog.processOnce();
     expect(s0.delayedNoticed).toBe(0);
 
-    // Past 3 min, but target is steerable -> no notice
-    steerable = true;
+    // Past 3 min, but target is NOT blocked by an unsteerable turn (e.g. own turn or idle) -> no notice
+    blockedByUnsteerable = false;
     now = 1_000 + DEFAULT_UNSTEERABLE_WAIT_NOTICE_MS + 30_000;
     const sSteer = await watchdog.processOnce();
     expect(sSteer.delayedNoticed).toBe(0);
 
-    // Target is NOT steerable -> one batched notice naming both messages and honk steer
-    steerable = false;
+    // Target IS blocked by an unsteerable turn -> one batched notice naming both messages and honk steer --swarm-msg
+    blockedByUnsteerable = true;
     const s1 = await watchdog.processOnce();
     expect(s1.delayedNoticed).toBe(1);
 
@@ -291,7 +291,9 @@ describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () =
     expect(notices[0]!.payload).toContain("m_wait_1");
     expect(notices[0]!.payload).toContain("m_wait_2");
     expect(notices[0]!.payload).toContain("gse_worker");
-    expect(notices[0]!.payload).toContain('honk steer 20261215_5 "<text>"');
+    expect(notices[0]!.payload).toContain(
+      'honk steer 20261215_5 "<text>" --swarm-msg m_wait_1 --swarm-msg m_wait_2',
+    );
 
     // Subsequent tick does not spam
     now += 60_000;
@@ -385,7 +387,7 @@ describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () =
     const watchdog = new DeliveryWatchdog({
       storage,
       isReceiptPending: () => true,
-      isTargetSteerable: () => false,
+      isTargetBlockedByUnsteerableTurn: () => true,
       nowFn: () => now,
       log: () => {},
     });

@@ -213,18 +213,20 @@ export function formatDelayedNotice(opts: {
       ? `${toSession} (goose ${backendSessionId})`
       : toSession;
   const steerTarget = backendSessionId || toSession;
+  const ackFlags = msgIds.map((id) => `--swarm-msg ${id}`).join(" ");
+  const steerCmd = `honk steer ${steerTarget} "<text>" ${ackFlags}`;
   if (msgIds.length === 1) {
     return (
       `DELIVERY DELAYED: your swarm message ${msgIds[0]} to ${targetDesc} ` +
       `has been queued for ${waitDuration} behind a turn pigeon cannot steer into. ` +
       `It will deliver when that turn ends. ` +
-      `To slip a message into the running turn by hand: honk steer ${steerTarget} "<text>"`
+      `To slip a message into the running turn by hand without duplicating it at turn end: ${steerCmd}`
     );
   }
   return (
     `DELIVERY DELAYED: ${msgIds.length} swarm messages (${msgIds.join(", ")}) to ${targetDesc} ` +
     `have been queued (oldest ${waitDuration}) behind a turn pigeon cannot steer into. ` +
     `They will deliver when that turn ends. ` +
-    `To slip a message into the running turn by hand: honk steer ${steerTarget} "<text>"`
+    `To slip a message into the running turn by hand without duplicating them at turn end: ${steerCmd}`
   );
 }

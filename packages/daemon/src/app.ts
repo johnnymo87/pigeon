@@ -866,6 +866,10 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
   const RECENT_LAUNCH_PROMPT_TTL_MS = 15 * 60 * 1000;
   const RECENT_LAUNCH_PROMPT_MAX = 1000;
   const recentLaunchPrompts = new Map<string, number>();
+  type LaunchDeliveryResult =
+    | { ok: true; mode: string; runId?: string }
+    | { ok: false; status: number; body: Record<string, unknown> };
+  const inFlightLaunchPrompts = new Map<string, Promise<LaunchDeliveryResult>>();
 
   function pruneRecentLaunchPrompts(now: number): void {
     for (const [k, exp] of recentLaunchPrompts) {
@@ -2266,16 +2270,51 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         }
 
         const now = nowFn();
-        const commandId = clientId ? `launch:${clientId}` : `launch:${randomUUID()}`;
+        // Hash (sessionId, clientId) to a fixed 24-hex suffix so commandId is
+        // session-scoped (no cross-session UNIQUE collision) and well under
+        // sanitiseIdPart's 64-char cap (no notification-id truncation collision).
+        const commandId = clientId
+          ? `launch:${createHash("sha256").update(`${sessionId}\0${clientId}`).digest("hex").slice(0, 24)}`
+          : `launch:${randomUUID()}`;
         const cacheKey = `${sessionId}\0${commandId}`;
         if (clientId) {
           pruneRecentLaunchPrompts(now);
-          const inflightExists = Boolean(storage.gooseInflight.get(commandId));
+          const pending = inFlightLaunchPrompts.get(cacheKey);
+          if (pending) {
+            const firstResult = await pending;
+            if (!firstResult.ok) {
+              return Response.json(firstResult.body, { status: firstResult.status });
+            }
+            return Response.json(
+              {
+                ok: true,
+                session_id: sessionId,
+                command_id: commandId,
+                mode: firstResult.mode === "queued" ? "already-queued" : "already-running",
+                ...(firstResult.runId ? { run_id: firstResult.runId } : {}),
+              },
+              { status: 202 },
+            );
+          }
+
+          const existingInflight = storage.gooseInflight.get(commandId);
+          if (existingInflight && existingInflight.sessionId === sessionId) {
+            return Response.json(
+              {
+                ok: true,
+                session_id: sessionId,
+                command_id: commandId,
+                mode: existingInflight.state === "queued" ? "already-queued" : "already-running",
+              },
+              { status: 202 },
+            );
+          }
+
           const stopNotificationId = `s:${sessionId}:${sanitiseIdPart(commandId)}`;
           const completedBefore =
             recentLaunchPrompts.has(cacheKey) ||
             Boolean(storage.outbox.getByNotificationId(stopNotificationId));
-          if (!inflightExists && completedBefore) {
+          if (completedBefore) {
             return Response.json(
               {
                 ok: true,
@@ -2288,32 +2327,88 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           }
         }
 
-        let outcome: DeliverOutcome;
-        try {
-          outcome = await options.goosePrompt(session, commandId, prompt);
-        } catch (err) {
-          return Response.json(
-            {
-              error: "delivery_failed",
-              detail: err instanceof Error ? err.message : String(err),
-            },
-            { status: 502 },
-          );
-        }
+        const deliverTask: Promise<LaunchDeliveryResult> = (async () => {
+          let outcome: DeliverOutcome;
+          try {
+            outcome = await options.goosePrompt!(session, commandId, prompt);
+          } catch (err) {
+            return {
+              ok: false,
+              status: 502,
+              body: {
+                error: "delivery_failed",
+                detail: err instanceof Error ? err.message : String(err),
+              },
+            };
+          }
 
-        if (!outcome.ok) {
-          return Response.json(
-            {
-              error: outcome.meta?.mode ?? "delivery_refused",
-              detail: outcome.error ?? "goose delivery refused",
-            },
-            { status: 502 },
-          );
-        }
+          if (!outcome.ok) {
+            return {
+              ok: false,
+              status: 502,
+              body: {
+                error: outcome.meta?.mode ?? "delivery_refused",
+                detail: outcome.error ?? "goose delivery refused",
+              },
+            };
+          }
+
+          const mode =
+            typeof outcome.meta?.mode === "string" ? outcome.meta.mode : "prompt";
+          const runId =
+            typeof outcome.meta?.runId === "string" ? outcome.meta.runId : undefined;
+
+          if (clientId) {
+            recentLaunchPrompts.set(cacheKey, nowFn() + RECENT_LAUNCH_PROMPT_TTL_MS);
+            pruneRecentLaunchPrompts(nowFn());
+          }
+
+          // Mirror the launch prompt into the session's Slack channel (best-effort)
+          // because honkd's turn.started hook will skip this turn as `own_turn`,
+          // and without this the worker's channel would show a reply with no task.
+          if (
+            mode !== "already-running" &&
+            mode !== "already-queued" &&
+            !payloadHasCloseTag(prompt)
+          ) {
+            try {
+              const capped = capText(prompt, 4096);
+              const mirrorText = capped.truncated
+                ? `${capped.text}\n\n[... prompt truncated]`
+                : capped.text;
+              await handleMirrorBody(
+                {
+                  sessionId,
+                  messageId: `l-${sanitiseIdPart(commandId)}`,
+                  text: mirrorText,
+                },
+                { setAnchor: false },
+              );
+            } catch (err) {
+              console.warn(
+                `[goose-prompt] mirror failed sessionId=${sessionId}:`,
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+          }
+
+          return { ok: true, mode, ...(runId ? { runId } : {}) };
+        })();
 
         if (clientId) {
-          recentLaunchPrompts.set(cacheKey, now + RECENT_LAUNCH_PROMPT_TTL_MS);
-          pruneRecentLaunchPrompts(now);
+          inFlightLaunchPrompts.set(cacheKey, deliverTask);
+        }
+        let result: LaunchDeliveryResult;
+        try {
+          result = await deliverTask;
+        } finally {
+          if (clientId) {
+            inFlightLaunchPrompts.delete(cacheKey);
+          }
+        }
+
+        if (!result.ok) {
+          return Response.json(result.body, { status: result.status });
         }
 
         return Response.json(
@@ -2321,8 +2416,8 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
             ok: true,
             session_id: sessionId,
             command_id: commandId,
-            mode: outcome.meta?.mode ?? "prompt",
-            ...(outcome.meta?.runId ? { run_id: outcome.meta.runId } : {}),
+            mode: result.mode,
+            ...(result.runId ? { run_id: result.runId } : {}),
           },
           { status: 202 },
         );

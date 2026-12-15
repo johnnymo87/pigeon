@@ -36,11 +36,11 @@ export interface DeliveryWatchdogOptions {
    */
   isReceiptPending?: (msgId: string) => boolean;
   /**
-   * True when pigeon currently confirms it owns the target session's active
-   * run (so queued swarm mail will steer automatically rather than waiting
-   * behind an unsteerable turn).
+   * True when honkd currently reports an active run on the target session that
+   * pigeon cannot steer into (foreign/unknown ownership on a live honk runner),
+   * so queued swarm mail is genuinely blocked behind an unsteerable turn.
    */
-  isTargetSteerable?: (sessionId: string) => boolean;
+  isTargetBlockedByUnsteerableTurn?: (sessionId: string) => boolean;
   intervalMs?: number;
   verifyAfterMs?: number;
   overdueAlertMs?: number;
@@ -77,7 +77,7 @@ export class DeliveryWatchdog {
   private readonly storage: StorageDb;
   private readonly notifier: Pick<StopNotifier, "sendPlainAlert"> | undefined;
   private readonly isReceiptPending: (msgId: string) => boolean;
-  private readonly isTargetSteerable: (sessionId: string) => boolean;
+  private readonly isTargetBlockedByUnsteerableTurn: (sessionId: string) => boolean;
   private readonly intervalMs: number;
   private readonly verifyAfterMs: number;
   private readonly overdueAlertMs: number;
@@ -95,7 +95,8 @@ export class DeliveryWatchdog {
     this.storage = opts.storage;
     this.notifier = opts.notifier;
     this.isReceiptPending = opts.isReceiptPending ?? (() => false);
-    this.isTargetSteerable = opts.isTargetSteerable ?? (() => false);
+    this.isTargetBlockedByUnsteerableTurn =
+      opts.isTargetBlockedByUnsteerableTurn ?? (() => false);
     this.intervalMs = opts.intervalMs ?? DEFAULT_WATCHDOG_INTERVAL_MS;
     this.verifyAfterMs = opts.verifyAfterMs ?? DEFAULT_VERIFY_AFTER_MS;
     this.overdueAlertMs = opts.overdueAlertMs ?? DEFAULT_OVERDUE_ALERT_MS;
@@ -190,7 +191,7 @@ export class DeliveryWatchdog {
       const msgId = inflight.commandId.slice(6);
       if (this.delayedNoticed.has(msgId)) continue;
       if (now - inflight.createdAt < this.unsteerableWaitNoticeMs) continue;
-      if (this.isTargetSteerable(inflight.sessionId)) continue;
+      if (!this.isTargetBlockedByUnsteerableTurn(inflight.sessionId)) continue;
 
       const swarmRow = this.storage.swarm.getByMsgId(msgId);
       if (!swarmRow) continue;
