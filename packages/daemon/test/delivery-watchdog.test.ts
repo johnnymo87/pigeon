@@ -5,8 +5,10 @@ import {
   DeliveryWatchdog,
   DEFAULT_OVERDUE_ALERT_MS,
   DEFAULT_RECEIPT_GRACE_MS,
+  DEFAULT_UNSTEERABLE_WAIT_NOTICE_MS,
   DEFAULT_VERIFY_AFTER_MS,
 } from "../src/swarm/delivery-watchdog";
+import { DELIVERY_DELAYED_KIND } from "../src/swarm/notify-sender";
 
 describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () => {
   it("alerts once when a scheduled wake sits queued and untouched past overdueAlertMs", async () => {
@@ -194,6 +196,210 @@ describe("DeliveryWatchdog (Goose receipt cleanup + overdue-queued alarm)", () =
     expect(summary.skipped).toBe(1);
     expect(summary.failed).toBe(0);
     expect(storage.swarm.getByMsgId("m_legacy_transcript")!.state).toBe("handed_off");
+
+    storage.db.close();
+  });
+
+  it("notifies sender once (batched per target) when swarm mail waits >3 min behind an unsteerable turn", async () => {
+    const storage = openStorageDb(":memory:");
+    let now = 1_000;
+    let blockedByUnsteerable = true;
+
+    storage.sessions.upsert(
+      {
+        sessionId: "gse_coord",
+        notify: true,
+        backendKind: GOOSE_BACKEND_KIND,
+        backendEndpoint: "ws://127.0.0.1:3400/acp",
+        backendSessionId: "20261215_coord",
+      },
+      now,
+    );
+    storage.sessions.upsert(
+      {
+        sessionId: "gse_worker",
+        notify: true,
+        backendKind: GOOSE_BACKEND_KIND,
+        backendEndpoint: "ws://127.0.0.1:3400/acp",
+        backendSessionId: "20261215_5",
+      },
+      now,
+    );
+
+    for (const [msgId, offset] of [
+      ["m_wait_1", 0],
+      ["m_wait_2", 10_000],
+    ] as const) {
+      storage.swarm.insert(
+        {
+          msgId,
+          fromSession: "gse_coord",
+          toSession: "gse_worker",
+          channel: null,
+          kind: "chat",
+          priority: "normal",
+          replyTo: null,
+          payload: `msg ${msgId}`,
+        },
+        now + offset,
+      );
+      storage.swarm.markHandedOff(msgId, now + offset, "receipt");
+      storage.gooseInflight.insert(
+        {
+          commandId: `swarm:${msgId}`,
+          sessionId: "gse_worker",
+          backendSessionId: "20261215_5",
+          isHonk: true,
+          promptText: `msg ${msgId}`,
+          state: "queued",
+          createdAt: now + offset,
+        },
+        now + offset,
+      );
+    }
+
+    const watchdog = new DeliveryWatchdog({
+      storage,
+      isReceiptPending: () => true,
+      isTargetBlockedByUnsteerableTurn: () => blockedByUnsteerable,
+      nowFn: () => now,
+      log: () => {},
+    });
+
+    // Under 3 min: no notice
+    now = 1_000 + DEFAULT_UNSTEERABLE_WAIT_NOTICE_MS - 1_000;
+    const s0 = await watchdog.processOnce();
+    expect(s0.delayedNoticed).toBe(0);
+
+    // Past 3 min, but target is NOT blocked by an unsteerable turn (e.g. own turn or idle) -> no notice
+    blockedByUnsteerable = false;
+    now = 1_000 + DEFAULT_UNSTEERABLE_WAIT_NOTICE_MS + 30_000;
+    const sSteer = await watchdog.processOnce();
+    expect(sSteer.delayedNoticed).toBe(0);
+
+    // Target IS blocked by an unsteerable turn -> one batched notice naming both messages and honk steer --swarm-msg
+    blockedByUnsteerable = true;
+    const s1 = await watchdog.processOnce();
+    expect(s1.delayedNoticed).toBe(1);
+
+    const notices = storage.db
+      .prepare("SELECT * FROM swarm_messages WHERE kind = ? AND to_session = 'gse_coord'")
+      .all(DELIVERY_DELAYED_KIND) as Array<{ from_session: string; reply_to: string; payload: string }>;
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.from_session).toBe("pigeon");
+    expect(notices[0]!.reply_to).toBe("m_wait_1");
+    expect(notices[0]!.payload).toContain("m_wait_1");
+    expect(notices[0]!.payload).toContain("m_wait_2");
+    expect(notices[0]!.payload).toContain("gse_worker");
+    expect(notices[0]!.payload).toContain(
+      'honk steer 20261215_5 "<text>" --swarm-msg m_wait_1 --swarm-msg m_wait_2',
+    );
+
+    // Subsequent tick does not spam
+    now += 60_000;
+    const s2 = await watchdog.processOnce();
+    expect(s2.delayedNoticed).toBe(0);
+
+    storage.db.close();
+  });
+
+  it("skips delayed notice for self-sends and relayed-in messages", async () => {
+    const storage = openStorageDb(":memory:");
+    let now = 1_000;
+
+    storage.sessions.upsert(
+      {
+        sessionId: "gse_worker",
+        notify: true,
+        backendKind: GOOSE_BACKEND_KIND,
+        backendEndpoint: "ws://127.0.0.1:3400/acp",
+        backendSessionId: "20261215_5",
+      },
+      now,
+    );
+
+    // Self-send
+    storage.swarm.insert(
+      {
+        msgId: "m_self",
+        fromSession: "gse_worker",
+        toSession: "gse_worker",
+        channel: null,
+        kind: "wake",
+        priority: "normal",
+        replyTo: null,
+        payload: "wake self",
+      },
+      now,
+    );
+    storage.swarm.markHandedOff("m_self", now, "receipt");
+    storage.gooseInflight.insert(
+      {
+        commandId: "swarm:m_self",
+        sessionId: "gse_worker",
+        backendSessionId: "20261215_5",
+        isHonk: true,
+        promptText: "wake self",
+        state: "queued",
+        createdAt: now,
+      },
+      now,
+    );
+
+    // Relayed-in message (sender lives on devbox, cannot receive local from=pigeon notice)
+    storage.swarm.insert(
+      {
+        msgId: "m_relayed",
+        fromSession: "gse_remote_coord",
+        toSession: "gse_worker",
+        channel: null,
+        kind: "chat",
+        priority: "normal",
+        replyTo: null,
+        payload: "from devbox",
+      },
+      now,
+    );
+    storage.swarm.markHandedOff("m_relayed", now, "receipt");
+    storage.relayInbound.record(
+      {
+        msgId: "m_relayed",
+        fromMachine: "devbox",
+        fromSession: "gse_remote_coord",
+        toSession: "gse_worker",
+        fromLabel: null,
+      },
+      now,
+    );
+    storage.gooseInflight.insert(
+      {
+        commandId: "swarm:m_relayed",
+        sessionId: "gse_worker",
+        backendSessionId: "20261215_5",
+        isHonk: true,
+        promptText: "from devbox",
+        state: "queued",
+        createdAt: now,
+      },
+      now,
+    );
+
+    const watchdog = new DeliveryWatchdog({
+      storage,
+      isReceiptPending: () => true,
+      isTargetBlockedByUnsteerableTurn: () => true,
+      nowFn: () => now,
+      log: () => {},
+    });
+
+    now = 1_000 + DEFAULT_UNSTEERABLE_WAIT_NOTICE_MS + 10_000;
+    const summary = await watchdog.processOnce();
+    expect(summary.delayedNoticed).toBe(0);
+
+    const notices = storage.db
+      .prepare("SELECT * FROM swarm_messages WHERE kind = ?")
+      .all(DELIVERY_DELAYED_KIND);
+    expect(notices).toHaveLength(0);
 
     storage.db.close();
   });
