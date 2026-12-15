@@ -1045,6 +1045,7 @@ const app = createApp(storage, {
   gooseQueueStatus: gooseRunners ? (sid) => gooseRunners.queueStatus(sid) : undefined,
   lookupGooseModel: (backendSessionId) => lookupGooseSessionModel(backendSessionId),
   onGooseTurnEvent: remoteTurnRelay ? (ev) => remoteTurnRelay.onTurnEvent(ev) : undefined,
+  markGooseRemoteReachable,
   sessionRename: {
     renameGoose: gooseRunners
       ? (session, title) => gooseRunners.get(session).rename(title)

@@ -395,6 +395,15 @@ export interface AppOptions {
    * to their launching machine (eng-agent-platform-ul4.30).
    */
   onGooseTurnEvent?: (ev: RawHookTurnEvent) => void;
+  /**
+   * Best-effort, non-blocking worker registration for `POST /goose/swarm-mailbox`
+   * (pigeon-whix) so `notify: false` honk chat sessions are reachable by cross-machine
+   * swarm mail from creation without waiting for an outbound relay.
+   */
+  markGooseRemoteReachable?: {
+    register(sessionId: string): Promise<unknown>;
+    forget?(sessionId: string): void;
+  };
 }
 
 /** Bound on the worker call behind `GET /swarm/remote-sessions`. An agent is waiting on it. */
@@ -2146,6 +2155,21 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         );
         if (!result.ok) {
           return Response.json({ error: result.error }, { status: result.statusCode });
+        }
+
+        // Best-effort, non-blocking worker registration so cross-machine senders can reach
+        // this mailbox immediately without waiting for an outbound relay (pigeon-whix).
+        // Calling on created: false too is an O(1) cache hit when already registered this
+        // daemon lifetime, retries after an earlier failure, and re-registers after a
+        // daemon restart. On created: true, clear any stale per-lifetime cache entry from
+        // a prior delete/reap of the same deterministic gse_ id.
+        if (opts.markGooseRemoteReachable) {
+          if (result.created) {
+            opts.markGooseRemoteReachable.forget?.(result.sessionId);
+          }
+          void Promise.resolve()
+            .then(() => opts.markGooseRemoteReachable!.register(result.sessionId))
+            .catch(() => {});
         }
 
         return Response.json({

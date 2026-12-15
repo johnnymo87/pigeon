@@ -31,6 +31,12 @@ export type MarkGooseRemoteReachable = {
   (sessionId: string, options: MarkGooseRemoteReachableOptions): Promise<MarkGooseRemoteReachableResult>;
   register(sessionId: string): Promise<MarkGooseRemoteReachableResult>;
   grant(sessionId: string): Promise<MarkGooseRemoteReachableResult>;
+  /**
+   * Drop a session from the per-lifetime registration cache so a later call
+   * re-registers with the worker (e.g. after delete/reap and deterministic
+   * re-creation at the same `gse_` id).
+   */
+  forget(sessionId: string): void;
 };
 
 export function createMarkGooseRemoteReachable(
@@ -162,6 +168,9 @@ export function createMarkGooseRemoteReachable(
 
   fn.register = (sessionId: string) => fn(sessionId, { grant: false });
   fn.grant = (sessionId: string) => fn(sessionId, { grant: true });
+  fn.forget = (sessionId: string) => {
+    registeredThisLifetime.delete(sessionId);
+  };
 
   return fn;
 }
