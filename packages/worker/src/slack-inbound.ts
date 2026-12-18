@@ -324,6 +324,13 @@ export function pickSlackFile(
   return { url: file.url_private_download, mime, filename, size, original: true };
 }
 
+/** Epoch milliseconds of a Slack ts (`1700000001.000100`), or undefined when it is not one. */
+export function slackTsToMs(ts: unknown): number | undefined {
+  if (typeof ts !== "string" || !/^\d{1,12}\.\d{1,6}$/.test(ts)) return undefined;
+  const [secs, frac] = ts.split(".") as [string, string];
+  return Number(secs) * 1000 + Math.floor(Number(frac.padEnd(6, "0")) / 1000);
+}
+
 async function handleEvents(
   db: D1Database,
   env: Env,
@@ -434,6 +441,15 @@ async function handleEvents(
   meta.senderId = event.user;
   if (Array.isArray(event.attachments) && event.attachments.some((a) => a?.is_share === true)) meta.forwarded = true;
   if (inReplyTo) meta.inReplyTo = inReplyTo;
+  // When the human typed it, and where (pigeon-9dnz). A pull client reads its bank on its own
+  // clock, so the daemon's bank time says nothing about how old an order is; the message's own ts
+  // does. Slack's ts is seconds with a microsecond suffix, and it is also the message's id.
+  const sentAt = slackTsToMs(event.ts);
+  if (sentAt !== undefined) {
+    meta.sentAt = sentAt;
+    meta.messageTs = event.ts;
+  }
+  if (threadTs && slackTsToMs(threadTs) !== undefined) meta.threadTs = threadTs;
   const metadataJson = JSON.stringify(meta);
 
   const touch = db.prepare("UPDATE sessions SET updated_at = ? WHERE session_id = ?").bind(Date.now(), sessionId);

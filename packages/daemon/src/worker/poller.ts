@@ -219,6 +219,12 @@ export interface ExecuteMessage {
     inReplyTo?: string;
     /** Up to 500 chars of the chat's partial quote when the human highlighted a span. */
     inReplyToQuote?: string;
+    /** When the human sent it, epoch ms, from the chat's own message time (pigeon-9dnz). */
+    sentAt?: number;
+    /** The chat's id for the message itself (Slack ts). */
+    messageTs?: string;
+    /** The chat's id for the thread the message was typed in (Slack thread_ts), absent at top level. */
+    threadTs?: string;
   };
 }
 

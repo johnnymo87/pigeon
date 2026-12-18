@@ -410,6 +410,19 @@ describe("PullInboxRepository", () => {
     const swarmRow = claimed.find((r) => r.msgId === "migrated_swarm");
     expect(swarmRow?.kind).toBe("chat");
     expect(swarmRow?.replyTo).toBe("m_prev");
+    // pigeon-9dnz: the when-typed columns are added too; old rows read null.
+    expect(claimed.find((r) => r.msgId === "existing")).toMatchObject({ sentAt: null, messageTs: null, threadTs: null });
+    expect(
+      raw.pullInbox.bank(
+        { msgId: "typed", sessionId: "ses_pull", source: "chat-reply", payload: "p", sentAt: 5, messageTs: "1.2", threadTs: "1.1" },
+        1_000,
+      ),
+    ).toBe(true);
+    expect(raw.pullInbox.claim("ses_pull", 3_000).find((r) => r.msgId === "typed")).toMatchObject({
+      sentAt: 5,
+      messageTs: "1.2",
+      threadTs: "1.1",
+    });
     raw.db.close();
   });
 

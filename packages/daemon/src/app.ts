@@ -1648,6 +1648,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         }
 
         const now = nowFn();
+        storage.sessions.markPullRead(sessionId, now);
         // Swarm rows are held (not served, not counted) if the session is not currently
         // opted into "swarm". An older or rolled-back client that does not understand
         // swarm rows would reject them, ack them (losing the peer message with no
@@ -1681,6 +1682,10 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
               from_machine: fromMachine,
               in_reply_to: m.inReplyTo,
               in_reply_to_quote: m.inReplyToQuote ?? null,
+              // When and where the human typed it (pigeon-9dnz). created_at is the bank time.
+              sent_at: m.sentAt,
+              message_ts: m.messageTs,
+              thread_ts: m.threadTs,
               kind: m.kind,
               reply_to: m.replyTo,
               created_at: m.createdAt,
@@ -1727,6 +1732,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         // One clock read for both queries, so an expiry between them cannot make
         // the list disagree with by_source.swarm.
         const now = nowFn();
+        if (session) storage.sessions.markPullRead(sessionId, now);
         const counts = session
           ? storage.pullInbox.pendingCounts(sessionId, now, { includeSwarm })
           : { total: 0, bySource: { [HUMAN_REPLY_SOURCE]: 0, swarm: 0 } };
@@ -1778,6 +1784,11 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           }
           pullSourcesToSet = Array.from(new Set((body.pull_sources as string[]).map(normalizePullSource)));
         }
+
+        if (body.always_on !== undefined && body.always_on !== null && typeof body.always_on !== "boolean") {
+          return Response.json({ error: "always_on must be a boolean" }, { status: 400 });
+        }
+        const alwaysOn = body.always_on === true;
 
         const existing = storage.sessions.get(sessionId);
 
@@ -1850,6 +1861,8 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         // Note: pull_sources gates ONLY swarm banking. human-reply (`chat-reply`) banking stays active
         // as today regardless of whether it is listed in pull_sources.
         storage.sessions.setPullSources(sessionId, pullSourcesToSet, nowFn());
+        // Same reset-unless-sent semantics as pull_sources (pigeon-9dnz).
+        storage.sessions.setAlwaysOn(sessionId, alwaysOn, nowFn());
 
         // Warm the tag cache off the request path. Resolving a tag costs a
         // subprocess, and every notification route reads the cache

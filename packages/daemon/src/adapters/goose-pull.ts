@@ -122,6 +122,9 @@ export class GoosePullAdapter implements CommandDeliveryAdapter {
       senderId,
       inReplyTo,
       inReplyToQuote,
+      sentAt: context.sentAt ?? null,
+      messageTs: context.messageTs ?? null,
+      threadTs: context.threadTs ?? null,
       chatId: context.chatId,
     });
   }
@@ -135,6 +138,9 @@ export class GoosePullAdapter implements CommandDeliveryAdapter {
       senderId: string;
       inReplyTo: string | null;
       inReplyToQuote: string | null;
+      sentAt: number | null;
+      messageTs: string | null;
+      threadTs: string | null;
       chatId?: string | number;
     },
   ): CommandDeliveryResult {
@@ -166,6 +172,9 @@ export class GoosePullAdapter implements CommandDeliveryAdapter {
         senderId: input.senderId,
         inReplyTo: input.inReplyTo,
         inReplyToQuote: input.inReplyToQuote,
+        sentAt: input.sentAt,
+        messageTs: input.messageTs,
+        threadTs: input.threadTs,
         chatId: input.chatId === undefined ? null : String(input.chatId),
       },
       this.nowFn(),
@@ -198,4 +207,21 @@ export function bankedReplyMessage(session: SessionRecord): string {
     `Banked for ${name} — this session is not running continuously, so it reads its ` +
     `messages when it next runs, not immediately.`
   );
+}
+
+/**
+ * How recent an always_on client's last read must be for its banked replies to
+ * go without a notice (pigeon-9dnz). Its reader polls every few seconds, so
+ * thirty seconds of silence means it is not reading.
+ */
+export const ALWAYS_ON_READ_FRESH_MS = 30_000;
+
+/** The notice for an always_on session whose reader has stopped reading. */
+export function bankedUnreadMessage(session: SessionRecord, readAt: number | null, now: number): string {
+  const name = session.label || session.title || session.sessionId;
+  const since =
+    readAt === null
+      ? "has not read any messages yet"
+      : `has not read its messages for ${Math.max(1, Math.round((now - readAt) / 60_000))} min`;
+  return `Banked for ${name}, but its reader ${since}, so this waits until it is back.`;
 }

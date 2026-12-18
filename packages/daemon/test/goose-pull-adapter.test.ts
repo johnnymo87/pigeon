@@ -1,3 +1,4 @@
+import { createApp } from "../src/app";
 import { afterEach, describe, expect, it } from "vitest";
 import { openStorageDb, type StorageDb } from "../src/storage/database";
 import { GoosePullAdapter, IN_REPLY_TO_MAX_CHARS, PULL_BACKEND_KIND } from "../src/adapters/goose-pull";
@@ -251,6 +252,66 @@ describe("command-ingest selects the goose-pull adapter", () => {
     // Names the session, so a reply in the wrong topic is obvious.
     expect(replies.join("\n")).toContain("worker");
     expect(s.inbox.listUnfinished()).toHaveLength(0);
+  });
+
+  it("an always_on session whose reader read just now gets no Banked notice; the message is still banked (pigeon-9dnz)", async () => {
+    const s = pullDb();
+    s.sessions.setAlwaysOn("ses_pull", true);
+    s.sessions.markPullRead("ses_pull", Date.now() - 5_000);
+    const replies = await ingest(s, makeMsg(), OWNERS);
+    expect(s.pullInbox.pendingCount("ses_pull", 2_000)).toBe(1);
+    expect(replies).toEqual([]);
+  });
+
+  it("an always_on session whose reader stopped reading gets a notice that says so (pigeon-9dnz)", async () => {
+    const s = pullDb();
+    s.sessions.setAlwaysOn("ses_pull", true);
+    let replies = await ingest(s, makeMsg({ commandId: "never" }), OWNERS);
+    expect(replies).toEqual(["Banked for worker, but its reader has not read any messages yet, so this waits until it is back."]);
+    s.sessions.markPullRead("ses_pull", Date.now() - 5 * 60_000);
+    replies = await ingest(s, makeMsg({ commandId: "stale" }), OWNERS);
+    expect(replies).toEqual(["Banked for worker, but its reader has not read its messages for 5 min, so this waits until it is back."]);
+  });
+
+  it("a re-registration without always_on brings the plain notice back (pigeon-9dnz)", async () => {
+    const s = pullDb();
+    const app = createApp(s, {});
+    const start = (body: Record<string, unknown>) =>
+      app(new Request("http://localhost/session-start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+    expect((await start({ session_id: "ses_pull", backend_kind: PULL_BACKEND_KIND, always_on: true })).status).toBe(200);
+    s.sessions.markPullRead("ses_pull", Date.now());
+    expect(await ingest(s, makeMsg({ commandId: "on" }), OWNERS)).toEqual([]);
+    expect((await start({ session_id: "ses_pull", backend_kind: PULL_BACKEND_KIND })).status).toBe(200);
+    const replies = await ingest(s, makeMsg({ commandId: "off" }), OWNERS);
+    expect(replies.join("\n")).toContain("not running continuously");
+  });
+
+  it("carries when and where the message was typed into the bank (pigeon-9dnz)", async () => {
+    const s = pullDb();
+    await ingest(
+      s,
+      makeMsg({
+        metadata: { senderId: OWNER, sentAt: 1_765_432_100_123, messageTs: "1765432100.123456", threadTs: "1765432000.000200" },
+      }),
+      OWNERS,
+    );
+    const [row] = s.pullInbox.claim("ses_pull", 2_000);
+    expect(row).toMatchObject({ sentAt: 1_765_432_100_123, messageTs: "1765432100.123456", threadTs: "1765432000.000200" });
+  });
+
+  it("drops a malformed sentAt rather than banking a wrong time", async () => {
+    const s = pullDb();
+    const bad = [-5, 1.5, "1765432100123", Number.NaN];
+    for (const [i, sentAt] of bad.entries()) {
+      await ingest(
+        s,
+        makeMsg({ commandId: `cmd-bad-${i}`, metadata: { senderId: OWNER, sentAt } as unknown as ExecuteMessage["metadata"] }),
+        OWNERS,
+      );
+    }
+    const rows = s.pullInbox.claim("ses_pull", 2_000);
+    expect(rows).toHaveLength(bad.length);
+    expect(rows.map((r) => r.sentAt)).toEqual(bad.map(() => null));
   });
 
   it("carries the worker's forwarded flag and replied-to text into the bank", async () => {
