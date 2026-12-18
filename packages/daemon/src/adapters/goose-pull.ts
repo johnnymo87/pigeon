@@ -122,6 +122,9 @@ export class GoosePullAdapter implements CommandDeliveryAdapter {
       senderId,
       inReplyTo,
       inReplyToQuote,
+      sentAt: context.sentAt ?? null,
+      messageTs: context.messageTs ?? null,
+      threadTs: context.threadTs ?? null,
       chatId: context.chatId,
     });
   }
@@ -135,6 +138,9 @@ export class GoosePullAdapter implements CommandDeliveryAdapter {
       senderId: string;
       inReplyTo: string | null;
       inReplyToQuote: string | null;
+      sentAt: number | null;
+      messageTs: string | null;
+      threadTs: string | null;
       chatId?: string | number;
     },
   ): CommandDeliveryResult {
@@ -166,6 +172,9 @@ export class GoosePullAdapter implements CommandDeliveryAdapter {
         senderId: input.senderId,
         inReplyTo: input.inReplyTo,
         inReplyToQuote: input.inReplyToQuote,
+        sentAt: input.sentAt,
+        messageTs: input.messageTs,
+        threadTs: input.threadTs,
         chatId: input.chatId === undefined ? null : String(input.chatId),
       },
       this.nowFn(),

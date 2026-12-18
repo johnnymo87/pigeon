@@ -27,6 +27,17 @@ export interface CommandDeliveryContext {
   forwarded?: boolean;
   inReplyTo?: string;
   inReplyToQuote?: string;
+  /**
+   * When and where the human typed it, from the chat (pigeon-9dnz). Only the
+   * pull adapter keeps them: a pull client reads on its own clock, so the bank
+   * time says nothing about how old the message is.
+   *   sentAt     epoch ms of the chat message
+   *   messageTs  the chat's id for the message (Slack ts)
+   *   threadTs   the chat's id for its thread (Slack thread_ts), absent at top level
+   */
+  sentAt?: number;
+  messageTs?: string;
+  threadTs?: string;
   media?: {
     mime: string;
     filename: string;

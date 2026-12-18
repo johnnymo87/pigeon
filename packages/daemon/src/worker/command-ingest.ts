@@ -862,6 +862,9 @@ async function notifyIfBanked(
   options: WorkerCommandIngestOptions,
 ): Promise<void> {
   if (!result.ok || result.meta?.banked !== true) return;
+  // A client that reads its bank continuously (registered with always_on) is,
+  // in effect, delivered to: the notice would be false (pigeon-9dnz).
+  if (session.alwaysOn) return;
   await sendBestEffort(
     options.sendChatReply,
     msg.chatId,
@@ -1293,6 +1296,9 @@ async function deliverViaAdapter(
   const forwarded = Boolean(meta.forwarded);
   const inReplyTo = typeof meta.inReplyTo === "string" && meta.inReplyTo ? meta.inReplyTo : undefined;
   const inReplyToQuote = typeof meta.inReplyToQuote === "string" && meta.inReplyToQuote ? meta.inReplyToQuote : undefined;
+  const sentAt = typeof meta.sentAt === "number" && Number.isSafeInteger(meta.sentAt) && meta.sentAt > 0 ? meta.sentAt : undefined;
+  const messageTs = typeof meta.messageTs === "string" && meta.messageTs ? meta.messageTs : undefined;
+  const threadTs = typeof meta.threadTs === "string" && meta.threadTs ? meta.threadTs : undefined;
 
   const deliver = () =>
     adapter.deliverCommand(session, msg.command, {
@@ -1302,6 +1308,9 @@ async function deliverViaAdapter(
       ...(forwarded ? { forwarded } : {}),
       ...(inReplyTo ? { inReplyTo } : {}),
       ...(inReplyToQuote ? { inReplyToQuote } : {}),
+      ...(sentAt !== undefined ? { sentAt } : {}),
+      ...(messageTs ? { messageTs } : {}),
+      ...(threadTs ? { threadTs } : {}),
       ...(modelOverride ? { modelOverride } : {}),
       ...(media ? { media } : {}),
     });

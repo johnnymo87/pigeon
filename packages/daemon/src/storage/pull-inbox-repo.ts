@@ -25,6 +25,14 @@ export interface PullInboxRecord {
    */
   inReplyTo: string | null;
   inReplyToQuote: string | null;
+  /**
+   * When the human sent a chat reply (epoch ms, the chat's own time), and the
+   * chat's ids for the message and its thread (Slack ts and thread_ts). Null
+   * for swarm rows and for an older worker. `createdAt` is when it was banked.
+   */
+  sentAt: number | null;
+  messageTs: string | null;
+  threadTs: string | null;
   chatId: string | null;
   kind: string | null;
   replyTo: string | null;
@@ -44,6 +52,9 @@ export interface BankPullMessageInput {
   senderId?: string | null;
   inReplyTo?: string | null;
   inReplyToQuote?: string | null;
+  sentAt?: number | null;
+  messageTs?: string | null;
+  threadTs?: string | null;
   chatId?: string | null;
   kind?: string | null;
   replyTo?: string | null;
@@ -101,6 +112,9 @@ function asRecord(row: Row): PullInboxRecord {
     senderId: (row.sender_id as string | null) ?? null,
     inReplyTo: (row.in_reply_to as string | null) ?? null,
     inReplyToQuote: (row.in_reply_to_quote as string | null) ?? null,
+    sentAt: row.sent_at == null ? null : Number(row.sent_at),
+    messageTs: (row.message_ts as string | null) ?? null,
+    threadTs: (row.thread_ts as string | null) ?? null,
     chatId: (row.chat_id as string | null) ?? null,
     kind: (row.kind as string | null) ?? null,
     replyTo: (row.reply_to as string | null) ?? null,
@@ -136,9 +150,9 @@ export class PullInboxRepository {
       .prepare(
         `INSERT INTO pull_inbox
            (msg_id, session_id, source, payload, sender_id, in_reply_to, in_reply_to_quote, chat_id,
-            kind, reply_to,
+            kind, reply_to, sent_at, message_ts, thread_ts,
             created_at, expires_at, claimed_at, claim_count, acked_at, unacked_alerted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, NULL)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, NULL)
          ON CONFLICT(msg_id) DO NOTHING`,
       )
       .run(
@@ -152,6 +166,9 @@ export class PullInboxRepository {
         input.chatId ?? null,
         input.kind ?? null,
         input.replyTo ?? null,
+        input.sentAt ?? null,
+        input.messageTs ?? null,
+        input.threadTs ?? null,
         now,
         now + (input.ttlMs ?? DEFAULT_PULL_TTL_MS),
       );

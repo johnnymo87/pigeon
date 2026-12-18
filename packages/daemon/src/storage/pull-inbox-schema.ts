@@ -60,6 +60,9 @@ export function initPullInboxSchema(db: BetterSqlite3.Database): void {
     if (!names.has("in_reply_to_quote")) db.exec("ALTER TABLE pull_inbox ADD COLUMN in_reply_to_quote TEXT");
     if (!names.has("kind")) db.exec("ALTER TABLE pull_inbox ADD COLUMN kind TEXT");
     if (!names.has("reply_to")) db.exec("ALTER TABLE pull_inbox ADD COLUMN reply_to TEXT");
+    if (!names.has("sent_at")) db.exec("ALTER TABLE pull_inbox ADD COLUMN sent_at INTEGER");
+    if (!names.has("message_ts")) db.exec("ALTER TABLE pull_inbox ADD COLUMN message_ts TEXT");
+    if (!names.has("thread_ts")) db.exec("ALTER TABLE pull_inbox ADD COLUMN thread_ts TEXT");
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS pull_inbox (
@@ -73,6 +76,11 @@ export function initPullInboxSchema(db: BetterSqlite3.Database): void {
       chat_id TEXT,
       kind TEXT,
       reply_to TEXT,
+      -- When and where the human typed a chat reply (pigeon-9dnz); NULL for swarm rows
+      -- and for anything an older worker sent. created_at is the BANK time, not this.
+      sent_at INTEGER,
+      message_ts TEXT,
+      thread_ts TEXT,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
       claimed_at INTEGER,

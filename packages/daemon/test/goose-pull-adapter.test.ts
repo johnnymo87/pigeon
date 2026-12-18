@@ -253,6 +253,42 @@ describe("command-ingest selects the goose-pull adapter", () => {
     expect(s.inbox.listUnfinished()).toHaveLength(0);
   });
 
+  it("an always_on session gets no Banked notice, and its message is still banked (pigeon-9dnz)", async () => {
+    const s = pullDb();
+    s.sessions.setAlwaysOn("ses_pull", true);
+    const replies = await ingest(s, makeMsg(), OWNERS);
+    expect(s.pullInbox.pendingCount("ses_pull", 2_000)).toBe(1);
+    expect(replies).toEqual([]);
+  });
+
+  it("carries when and where the message was typed into the bank (pigeon-9dnz)", async () => {
+    const s = pullDb();
+    await ingest(
+      s,
+      makeMsg({
+        metadata: { senderId: OWNER, sentAt: 1_765_432_100_123, messageTs: "1765432100.123456", threadTs: "1765432000.000200" },
+      }),
+      OWNERS,
+    );
+    const [row] = s.pullInbox.claim("ses_pull", 2_000);
+    expect(row).toMatchObject({ sentAt: 1_765_432_100_123, messageTs: "1765432100.123456", threadTs: "1765432000.000200" });
+  });
+
+  it("drops a malformed sentAt rather than banking a wrong time", async () => {
+    const s = pullDb();
+    const bad = [-5, 1.5, "1765432100123", Number.NaN];
+    for (const [i, sentAt] of bad.entries()) {
+      await ingest(
+        s,
+        makeMsg({ commandId: `cmd-bad-${i}`, metadata: { senderId: OWNER, sentAt } as unknown as ExecuteMessage["metadata"] }),
+        OWNERS,
+      );
+    }
+    const rows = s.pullInbox.claim("ses_pull", 2_000);
+    expect(rows).toHaveLength(bad.length);
+    expect(rows.map((r) => r.sentAt)).toEqual(bad.map(() => null));
+  });
+
   it("carries the worker's forwarded flag and replied-to text into the bank", async () => {
     const s = pullDb();
     await ingest(

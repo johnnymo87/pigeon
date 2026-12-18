@@ -66,6 +66,7 @@ function asSession(row: SqlRow): SessionRecord {
     backendSessionId: (row.backend_session_id as string | null) ?? null,
     backendAuthToken: (row.backend_auth_token as string | null) ?? null,
     pullSources: parsePullSources(row.pull_sources),
+    alwaysOn: Number(row.always_on) === 1,
     boundTopicKey: (row.bound_topic_key as string | null | undefined) ?? null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -354,6 +355,18 @@ export class SessionRepository {
     const result = this.db
       .prepare("UPDATE sessions SET pull_sources = ?, updated_at = ? WHERE session_id = ?")
       .run(json, now, sessionId);
+    return result.changes > 0;
+  }
+
+  /**
+   * Updates always_on for a session (pigeon-9dnz). Only called by /session-start,
+   * like setPullSources, and for the same reason: an unattended client that stops
+   * advertising it goes back to the default on its next registration.
+   */
+  setAlwaysOn(sessionId: string, alwaysOn: boolean, now = Date.now()): boolean {
+    const result = this.db
+      .prepare("UPDATE sessions SET always_on = ?, updated_at = ? WHERE session_id = ?")
+      .run(alwaysOn ? 1 : null, now, sessionId);
     return result.changes > 0;
   }
 

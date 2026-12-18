@@ -171,6 +171,33 @@ describe("pull routes", () => {
       expect(body.messages[1]!.in_reply_to_quote).toBeNull();
     });
 
+    it("returns when and where the human typed it (sent_at, message_ts, thread_ts), null when unknown (pigeon-9dnz)", async () => {
+      const { app, storage: s } = newApp();
+      s.pullInbox.bank(
+        {
+          msgId: "t1",
+          sessionId: "ses_pull",
+          source: "chat-reply",
+          payload: "halt",
+          senderId: "U1",
+          sentAt: 1_765_432_100_123,
+          messageTs: "1765432100.123456",
+          threadTs: "1765432000.000200",
+        },
+        2_000,
+      );
+      bank(s, "t2", 2_100);
+      const res = await post(app, "/pull/drain", { session_id: "ses_pull" });
+      const body = (await res.json()) as { messages: Array<Record<string, unknown>> };
+      expect(body.messages[0]).toMatchObject({
+        sent_at: 1_765_432_100_123,
+        message_ts: "1765432100.123456",
+        thread_ts: "1765432000.000200",
+        created_at: 2_000,
+      });
+      expect(body.messages[1]).toMatchObject({ sent_at: null, message_ts: null, thread_ts: null });
+    });
+
     it("returns kind and reply_to (null for chat rows, values for swarm rows)", async () => {
       const { app, storage: s } = newApp();
       s.sessions.setPullSources("ses_pull", ["chat-reply", "swarm"]);
@@ -780,6 +807,27 @@ describe("pull routes", () => {
     it("400s without a session", async () => {
       const { app } = newApp();
       expect((await app(new Request("http://localhost/pull/pending"))).status).toBe(400);
+    });
+  });
+
+  describe("POST /session-start always_on (pigeon-9dnz)", () => {
+    it("stores always_on: true, and a re-registration without it resets it", async () => {
+      const { app, storage: s } = newApp();
+      let res = await post(app, "/session-start", { session_id: "ses_pull", backend_kind: PULL_BACKEND_KIND, always_on: true });
+      expect(res.status).toBe(200);
+      expect(s.sessions.get("ses_pull")!.alwaysOn).toBe(true);
+      res = await post(app, "/session-start", { session_id: "ses_pull", backend_kind: PULL_BACKEND_KIND });
+      expect(res.status).toBe(200);
+      expect(s.sessions.get("ses_pull")!.alwaysOn).toBe(false);
+    });
+
+    it("400s on a non-boolean always_on before any write", async () => {
+      const { app, storage: s } = newApp();
+      const before = s.sessions.get("ses_pull")!.updatedAt;
+      const res = await post(app, "/session-start", { session_id: "ses_pull", always_on: "yes", label: "changed" });
+      expect(res.status).toBe(400);
+      expect(s.sessions.get("ses_pull")!.label).toBe("worker");
+      expect(s.sessions.get("ses_pull")!.updatedAt).toBe(before);
     });
   });
 

@@ -182,6 +182,9 @@ async function call(box: Box, req: Request, waits?: Waits): Promise<Response> {
   return worker.fetch(req, box.env, ctx);
 }
 
+/** The when-typed fields every routed message carries (pigeon-9dnz); exact values are pinned in their own test. */
+const SENT = { sentAt: expect.any(Number), messageTs: expect.stringMatching(/^\d+\.\d+$/) };
+
 function eventBody(box: Box, event: Record<string, unknown>, extra: Record<string, unknown> = {}) {
   return JSON.stringify({
     type: "event_callback",
@@ -353,7 +356,24 @@ describe("events", () => {
       chat_id: box.chat,
       message_thread_id: ch.handle,
     });
-    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ senderId: OWNER });
+    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ senderId: OWNER, ...SENT });
+  });
+
+  it("carries when the message was typed (its ts, as epoch ms) and the thread it is in (pigeon-9dnz)", async () => {
+    const box = await mkBox();
+    const ch = await seedSessionChannel(box);
+    await sendEvent(box, { channel: ch.channelId, text: "top", ts: "1765432100.123456" });
+    await seedPost(box, ch.channelId, "1765432000.000200", "Alert: she is fighting");
+    await sendEvent(box, { channel: ch.channelId, text: "in thread", ts: "1765432101.000001", thread_ts: "1765432000.000200" });
+    // A thread parent's own event (thread_ts === ts) is a top-level message, not a reply.
+    await sendEvent(box, { channel: ch.channelId, text: "parent", ts: "1765432102.5", thread_ts: "1765432102.5" });
+    // A ts that is not a Slack ts carries nothing rather than a wrong time.
+    await sendEvent(box, { channel: ch.channelId, text: "odd", ts: "not-a-ts" });
+    const metas = (await commandsFor(box.machineId)).map((r) => JSON.parse(r.metadata_json!));
+    expect(metas[0]).toEqual({ senderId: OWNER, sentAt: 1765432100123, messageTs: "1765432100.123456" });
+    expect(metas[1]).toMatchObject({ sentAt: 1765432101000, messageTs: "1765432101.000001", threadTs: "1765432000.000200" });
+    expect(metas[2]).toEqual({ senderId: OWNER, sentAt: 1765432102500, messageTs: "1765432102.5" });
+    expect(metas[3]).toEqual({ senderId: OWNER });
   });
 
   it("Slack's in-channel echo of one of our slash commands is not injected as a prompt", async () => {
@@ -428,6 +448,8 @@ describe("events", () => {
       questionRequestId: "req-7",
       senderId: OWNER,
       inReplyTo: "Which branch?",
+      ...SENT,
+      threadTs: "1700000001.000100",
     });
   });
 
@@ -482,7 +504,7 @@ describe("events", () => {
     await sendEvent(box, { channel: ch.channelId, text: "still here", thread_ts: "1700000007.000100" });
     const rows = await commandsFor(box.machineId);
     expect(rows).toHaveLength(1);
-    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ senderId: OWNER });
+    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ senderId: OWNER, ...SENT, threadTs: "1700000007.000100" });
   });
 
   it("a shared (forwarded) message is marked forwarded", async () => {
@@ -1541,7 +1563,7 @@ describe("events: refusals and bound channels", () => {
     const rows = await commandsFor(box.machineId);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ session_id: sessionId, command: "status?", command_type: "execute", message_thread_id: named.handle });
-    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ senderId: OWNER });
+    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({ senderId: OWNER, ...SENT });
   });
 
   it("a bound channel whose session row is gone is inert: the digest hint, not 'Session not found'", async () => {

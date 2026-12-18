@@ -20,7 +20,7 @@ Use this skill before changing daemon routes, storage schema, worker integration
 ## Route Surface
 
 - `GET /health`
-- `POST /session-start` -- register a session. Accepts optional `pull_sources: string[]` (`"chat-reply"` (the human-reply source; the legacy `"telegram-reply"` is accepted and stored as `"chat-reply"`), `"swarm"`, `"swarm-remote"`) for pull sessions (`goose-pull`). Defaults to `["chat-reply"]` when omitted on a fresh session, and RESETS to default when omitted on re-registration. Gates only swarm banking; invalid values return 400.
+- `POST /session-start` -- register a session. Accepts optional `pull_sources: string[]` (`"chat-reply"` (the human-reply source; the legacy `"telegram-reply"` is accepted and stored as `"chat-reply"`), `"swarm"`, `"swarm-remote"`) for pull sessions (`goose-pull`). Defaults to `["chat-reply"]` when omitted on a fresh session, and RESETS to default when omitted on re-registration. Gates only swarm banking; invalid values return 400. Accepts optional `always_on: boolean` (`pigeon-9dnz`): true means the client reads its bank continuously, so a banked chat reply gets no "Banked for" notice; it resets when omitted, like `pull_sources`.
 - `POST /session-origin` -- declared provenance write (insert-or-upgrade, `source` hardcoded `declared`; precedence `inferred < declared`).
 - `GET /session-origin?session_id=` -- ops read: "why is this session silent?". A 404 means no row: the deliver-default applies.
 - `DELETE /session-origin?session_id=` -- ops hard reset, idempotent. Clears provenance so the session returns to default delivery policy. Afterwards declared writers may re-quiet the session later, but with no title layer, DELETE now makes a session louder, full stop.
