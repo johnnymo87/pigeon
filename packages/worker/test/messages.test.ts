@@ -133,6 +133,28 @@ describe("POST /messages/send (Slack)", () => {
     ]);
   });
 
+  test("threadTs replies in that thread of the named conversation (pigeon-9dnz)", async () => {
+    slack("chat.postMessage", posted(threadChannel));
+    const res = await send({ chatId: CH, text: "done", messageThreadId: thread, threadTs: "1765432100.123456" });
+    expect(res.status).toBe(200);
+    expect(slackCalls[0]!.params.get("channel")).toBe(threadChannel);
+    expect(slackCalls[0]!.params.get("thread_ts")).toBe("1765432100.123456");
+    // Without one, no thread_ts reaches Slack.
+    slack("chat.postMessage", posted(threadChannel));
+    await send({ chatId: CH, text: "top", messageThreadId: thread });
+    expect(slackCalls[1]!.params.get("thread_ts")).toBeNull();
+  });
+
+  test("a malformed threadTs, or one with no conversation, is a 400 that calls nothing (pigeon-9dnz)", async () => {
+    expect((await send({ chatId: CH, text: "x", messageThreadId: thread, threadTs: "abc" })).status).toBe(400);
+    expect((await send({ chatId: CH, text: "x", messageThreadId: thread, threadTs: 1765432100.1 })).status).toBe(400);
+    expect((await send({ chatId: CH, text: "x", threadTs: "1765432100.123456" })).status).toBe(400);
+    expect(slackCalls).toHaveLength(0);
+    // null means absent, like the other optional fields.
+    slack("chat.postMessage", posted(threadChannel));
+    expect((await send({ chatId: CH, text: "x", messageThreadId: thread, threadTs: null })).status).toBe(200);
+  });
+
   test("a send with no thread goes to the workspace's #alerts", async () => {
     slack("chat.postMessage", posted(alertsChannel));
     const res = await send({ chatId: CH, text: "plain" });

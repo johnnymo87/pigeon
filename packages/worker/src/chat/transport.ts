@@ -39,6 +39,12 @@ export interface SendMessageOptions {
   entities?: unknown[];
   replyMarkup?: unknown;
   messageThreadId?: number;
+  /**
+   * Slack only: post as a reply in the thread whose parent message has this ts, inside the
+   * conversation `messageThreadId` names (pigeon-9dnz). The caller got the ts from that
+   * conversation's own inbound message (a pull row's `message_ts`/`thread_ts`).
+   */
+  threadTs?: string;
   /** Aborts the call (the fetch rejects). Callers that bound a request use this. */
   signal?: AbortSignal;
   /** Flag the post for an owner mention (still gated by `SLACK_NOTIFY_OWNER`). */

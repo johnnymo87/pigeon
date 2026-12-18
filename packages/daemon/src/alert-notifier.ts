@@ -124,6 +124,7 @@ class AlertNotifier {
         // `SLACK_NOTIFY_OWNER` still decides, and unset means no mention at all.
         ...(severity === "error" ? { notifyOwner: true } : {}),
         ...(options?.messageThreadId !== undefined ? { messageThreadId: options.messageThreadId } : {}),
+        ...(options?.messageThreadId !== undefined && options.threadTs !== undefined ? { threadTs: options.threadTs } : {}),
         ...(options?.replyMarkup ? { urlButtons: options.replyMarkup.inline_keyboard } : {}),
         // Keep the worker's provider abort under our own cap, so a slow provider is a
         // definite 502 rather than our timer racing an in-flight post. At the full cap the

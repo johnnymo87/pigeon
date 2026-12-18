@@ -206,6 +206,58 @@ describe("POST /alert", () => {
       expect(sendPlainAlert.mock.calls[0]![2]).toMatchObject({ messageThreadId: 77 });
     });
 
+    it("thread_ts: replies in that thread of the topic (pigeon-9dnz)", async () => {
+      const resolveNamedTopic = vi.fn().mockResolvedValue({ messageThreadId: 77, created: false });
+      const app = createApp(storage!, { nowFn: () => 1000, notifier: makeNotifier(true), resolveNamedTopic });
+      const res = await post(app, { text: "done", topic: { key: "em:aulian" }, strict_topic: true, thread_ts: "1765432100.123456" });
+      expect(res.status).toBe(204);
+      expect(sendPlainAlert.mock.calls[0]![2]).toMatchObject({ messageThreadId: 77, threadTs: "1765432100.123456" });
+    });
+
+    it("thread_ts malformed, or without a topic, is a 400 that sends nothing (pigeon-9dnz)", async () => {
+      const resolveNamedTopic = vi.fn().mockResolvedValue({ messageThreadId: 77, created: false });
+      const app = createApp(storage!, { nowFn: () => 1000, notifier: makeNotifier(true), resolveNamedTopic });
+      for (const body of [
+        { text: "x", topic: { key: "k" }, thread_ts: "nope" },
+        { text: "x", topic: { key: "k" }, thread_ts: 1765432100.5 },
+        { text: "x", thread_ts: "1765432100.123456" },
+      ]) {
+        const res = await post(app, body);
+        expect(res.status).toBe(400);
+      }
+      expect(sendPlainAlert).not.toHaveBeenCalled();
+    });
+
+    it("a 400 in the thread: resend in the topic unthreaded, keeping the buttons (pigeon-9dnz)", async () => {
+      const resolveNamedTopic = vi.fn().mockResolvedValue({ messageThreadId: 77, created: false });
+      const lookupTopics = vi.fn().mockResolvedValue({ s1: { chatId: "slack:T1", messageThreadId: 42, state: "open", url: URL42 } });
+      const bad = () => new ChatSendError(400, "chat send returned 400", "thread_not_found", "rejected_format");
+      sendPlainAlert.mockRejectedValueOnce(bad()).mockResolvedValueOnce(undefined);
+      const app = createApp(storage!, { nowFn: () => 1000, notifier: makeNotifier(true), resolveNamedTopic, lookupTopics });
+      const res = await post(app, {
+        text: "x",
+        topic: { key: "k" },
+        strict_topic: true,
+        thread_ts: "1765432100.123456",
+        links: [{ label: "a", sessionId: "s1" }],
+      });
+      expect(res.status).toBe(204);
+      expect(sendPlainAlert.mock.calls[0]![2]).toMatchObject({ messageThreadId: 77, threadTs: "1765432100.123456" });
+      expect(sendPlainAlert.mock.calls[1]![2]).toMatchObject({ messageThreadId: 77, replyMarkup: expect.anything() });
+      expect(sendPlainAlert.mock.calls[1]![2]).not.toHaveProperty("threadTs");
+    });
+
+    it("conversation gone with a thread_ts: the recreated topic gets the alert unthreaded (pigeon-9dnz)", async () => {
+      const resolveNamedTopic = vi.fn()
+        .mockResolvedValueOnce({ messageThreadId: 77, created: false })
+        .mockResolvedValueOnce({ messageThreadId: 78, created: true });
+      sendPlainAlert.mockRejectedValueOnce(threadNotFound()).mockResolvedValueOnce(undefined);
+      const app = createApp(storage!, { nowFn: () => 1000, notifier: makeNotifier(true), resolveNamedTopic });
+      expect((await post(app, { text: "x", topic: { key: "k" }, thread_ts: "1765432100.123456" })).status).toBe(204);
+      expect(sendPlainAlert.mock.calls[1]![2]).toMatchObject({ messageThreadId: 78 });
+      expect(sendPlainAlert.mock.calls[1]![2]).not.toHaveProperty("threadTs");
+    });
+
     it("links and topic together: buttons ride in the topic", async () => {
       const resolveNamedTopic = vi.fn().mockResolvedValue({ messageThreadId: 77, created: false });
       const lookupTopics = vi.fn().mockResolvedValue({ s1: { chatId: "slack:T1", messageThreadId: 42, state: "open", url: "https://acme.slack.com/archives/C42" } });

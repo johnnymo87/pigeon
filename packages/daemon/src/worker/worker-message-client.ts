@@ -33,6 +33,8 @@ export interface WorkerMessageBody {
   text: string;
   entities?: ChatEntity[];
   messageThreadId?: number;
+  /** Slack: reply in this thread of the `messageThreadId` conversation (pigeon-9dnz). */
+  threadTs?: string;
   urlButtons?: Array<Array<{ text: string; url: string }>>;
   /** The worker's own abort on its chat call. Absent: the worker's default (~4s). */
   timeoutMs?: number;
@@ -139,6 +141,7 @@ export class WorkerMessageClient {
     if (body.chatId !== undefined) wire.chatId = body.chatId;
     if (body.entities && body.entities.length > 0) wire.entities = body.entities;
     if (body.messageThreadId !== undefined) wire.messageThreadId = body.messageThreadId;
+    if (body.threadTs !== undefined && body.messageThreadId !== undefined) wire.threadTs = body.threadTs;
     if (body.urlButtons && body.urlButtons.length > 0) wire.urlButtons = body.urlButtons;
     if (body.timeoutMs !== undefined) wire.timeoutMs = body.timeoutMs;
     if (body.notifyOwner === true) wire.notifyOwner = true;
