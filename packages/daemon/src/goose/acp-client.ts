@@ -369,7 +369,10 @@ export type GooseExtensionSpec =
  *   `chatrecall` is read-only SQL over goose's `sessions.db` (already cleared
  *   in 8jk §4.1 and enabled globally in `honk-9qf.20`). Dangerous extensions
  *   (`extensionmanager`, `scheduler`, `code_execution`, `apps`, `tom`) remain
- *   excluded and refused by `assertExactExtensions`.
+ *   excluded from the parent session and refused by `assertExactExtensions`
+ *   (subagent extensions are governed by the role/default/repo recipes and
+ *   patched goose's subagent policy, not `assertExactExtensions`, and pigeon
+ *   assumes hosts run patched goose >= v1.54.0-patched.10).
  *
  * `developer` is REQUESTED, not left to the serve's floor. With no
  * `--with-builtin`, goose loads its default developer only if config.yaml does
