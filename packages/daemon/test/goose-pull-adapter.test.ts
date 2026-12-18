@@ -267,7 +267,7 @@ describe("command-ingest selects the goose-pull adapter", () => {
     const s = pullDb();
     s.sessions.setAlwaysOn("ses_pull", true);
     let replies = await ingest(s, makeMsg({ commandId: "never" }), OWNERS);
-    expect(replies).toEqual(["Banked for worker, but its reader has not read its messages since this daemon knew it, so this waits until it is back."]);
+    expect(replies).toEqual(["Banked for worker, but its reader has not read any messages yet, so this waits until it is back."]);
     s.sessions.markPullRead("ses_pull", Date.now() - 5 * 60_000);
     replies = await ingest(s, makeMsg({ commandId: "stale" }), OWNERS);
     expect(replies).toEqual(["Banked for worker, but its reader has not read its messages for 5 min, so this waits until it is back."]);

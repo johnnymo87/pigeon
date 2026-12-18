@@ -221,7 +221,7 @@ export function bankedUnreadMessage(session: SessionRecord, readAt: number | nul
   const name = session.label || session.title || session.sessionId;
   const since =
     readAt === null
-      ? "has not read its messages since this daemon knew it"
+      ? "has not read any messages yet"
       : `has not read its messages for ${Math.max(1, Math.round((now - readAt) / 60_000))} min`;
   return `Banked for ${name}, but its reader ${since}, so this waits until it is back.`;
 }
