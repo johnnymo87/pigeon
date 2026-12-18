@@ -1,12 +1,12 @@
 /**
- * End-to-end check of the li6 fix against a LIVE goose serve, at TOOL level.
+ * End-to-end check of the li6 / pigeon-o2p2 extension set against a LIVE goose
+ * serve, at TOOL level.
  *
  * The client's own post-create check verifies EXTENSIONS, which is the right
- * granularity for the client but not the thing the bead is actually about --
- * the hazard is the `delegate` TOOL reaching a model. Extensions and tools are
- * different instruments, and conflating them is the mistake this bead already
- * recorded once (a missing scheduler TOOL was read as a missing scheduler
- * EXTENSION; the extension was loaded the whole time).
+ * granularity for the client, whereas this checks the TOOLS actually offered to
+ * the model. Since pigeon-o2p2 (2026-12-18), `summon` (`delegate`, `load`) and
+ * `chatrecall` are intentionally enabled on patched goose (>= 1.54.0-patched.10
+ * with subagent policy); `extensionmanager` and `scheduler` remain banned.
  *
  * So this runs a real turn through the real client and then reads the tool list
  * goose actually sent to the model, from ~/.local/state/goose/logs/llm_request.*.
@@ -21,7 +21,7 @@ import { GooseAcpClient } from "../src/goose/acp-client.js";
 import { webSocketTransport } from "../src/goose/ws-transport.js";
 
 const LOG_DIR = join(homedir(), ".local/state/goose/logs");
-const BANNED = ["delegate", "extensionmanager", "scheduler", "summon"];
+const BANNED = ["extensionmanager", "scheduler"];
 
 /**
  * Unions the tools across EVERY log written since the turn started, rather than

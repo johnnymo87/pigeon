@@ -85,11 +85,10 @@ class FakePeer implements AcpTransport {
  * that the field is optional, and every caller of `newSession` would then be
  * tested against a serve that does not exist.
  *
- * The default answer is the four default extensions because that is what a
- * bare `goose serve` 1.48.0 actually returned for the default request -- arm 2
- * of eng-agent-platform experiments/2026-09-22-goose-extension-probe.mjs.
+ * The default answer is the five default extensions matching
+ * `DEFAULT_SESSION_EXTENSIONS` (and `~/.config/goose/config.yaml` on goose 1.60+).
  */
-const DEFAULT_LOADED = ["analyze", "developer", "skills", "todo"];
+const DEFAULT_LOADED = ["analyze", "chatrecall", "developer", "summon", "todo"];
 
 function autoHandshake(
   peer: FakePeer,
@@ -1942,13 +1941,13 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
     expect(meta.enabledExtensions).not.toBeNull();
   });
 
-  it("defaults to developer, analyze, todo and skills -- developer named explicitly", async () => {
-    // Decided 2026-09-23 (eng-agent-platform
-    // docs/plans/2026-09-22-goose-extension-defaults-design.md, 5-7.1).
-    // developer is REQUESTED rather than assumed from the serve's floor: with no
-    // --with-builtin, goose loads its default developer only if config.yaml does
-    // not disable it (v1.48.0 acp/server.rs:568-577), while an explicit request
-    // loads it unconditionally. Assuming it made a shell-less session possible.
+  it("defaults to developer, analyze, todo, summon and chatrecall -- developer named explicitly", async () => {
+    // Updated 2026-12-18 (bead pigeon-o2p2): matches config.yaml / honk launch
+    // on goose 1.60+ (subagent policy in patched goose scopes `summon`;
+    // `chatrecall` is read-only; `skills` was removed upstream in goose 1.60).
+    // developer is still REQUESTED explicitly rather than assumed from the
+    // serve's floor, so a config.yaml with developer disabled cannot produce a
+    // shell-less session.
     const peer = new FakePeer();
     autoHandshake(peer);
     const client = makeClient(peer);
@@ -1959,7 +1958,8 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
       { type: "platform", name: "developer" },
       { type: "platform", name: "analyze" },
       { type: "platform", name: "todo" },
-      { type: "platform", name: "skills" },
+      { type: "platform", name: "summon" },
+      { type: "platform", name: "chatrecall" },
     ]);
   });
 
@@ -1980,23 +1980,22 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
   it("rejects a session that loaded an extension nobody asked for", async () => {
     // The request is a request. This is the check that it was honoured --
     // without it, a serve on a different version, or one started with
-    // --with-builtin summon, silently reintroduces exactly this bead's bug and
-    // nothing anywhere fails.
+    // --with-builtin scheduler, silently widens the session and nothing fails.
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "summon"]);
+    autoHandshake(peer, [...DEFAULT_LOADED, "scheduler"]);
     const client = makeClient(peer);
     await client.connect();
 
-    await expect(client.newSession("/tmp/x")).rejects.toThrow(/summon/);
+    await expect(client.newSession("/tmp/x")).rejects.toThrow(/scheduler/);
   });
 
   it("names every surplus extension, not just the first", async () => {
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "summon", "scheduler"]);
+    autoHandshake(peer, [...DEFAULT_LOADED, "scheduler", "code_execution"]);
     const client = makeClient(peer);
     await client.connect();
 
-    await expect(client.newSession("/tmp/x")).rejects.toThrow(/scheduler.*summon|summon.*scheduler/);
+    await expect(client.newSession("/tmp/x")).rejects.toThrow(/scheduler.*code_execution|code_execution.*scheduler/);
   });
 
   it("matches goose's DISPLAY names against requested config keys", async () => {
@@ -2006,7 +2005,7 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
     // extension as surplus AND throw spuriously when a caller legitimately
     // asks for it, so normalisation is load-bearing in both directions.
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "Extension Manager"]);
+    autoHandshake(peer, [...DEFAULT_LOADED, "Extension Manager"]);
     const client = makeClient(peer);
     await client.connect();
 
@@ -2029,11 +2028,11 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
     // It was attempted. Whether it happened to fail this time says nothing
     // about the next serve restart.
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer"], [{ name: "summon", success: false, error: "boom" }]);
+    autoHandshake(peer, DEFAULT_LOADED, [{ name: "scheduler", success: false, error: "boom" }]);
     const client = makeClient(peer);
     await client.connect();
 
-    await expect(client.newSession("/tmp/x")).rejects.toThrow(/summon/);
+    await expect(client.newSession("/tmp/x")).rejects.toThrow(/scheduler/);
   });
 
   it("refuses a session it cannot verify at all", async () => {
@@ -2078,28 +2077,32 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
       { type: "platform", name: "developer" },
       { type: "platform", name: "analyze" },
       { type: "platform", name: "todo" },
-      { type: "platform", name: "skills" },
+      { type: "platform", name: "summon" },
+      { type: "platform", name: "chatrecall" },
     ]);
-    expect(DEFAULT_OPTIONAL_EXTENSIONS).toEqual(["skills"]);
+    expect(DEFAULT_OPTIONAL_EXTENSIONS).toEqual([]);
     expect(DEFAULT_SERVE_FLOOR).toEqual(["developer"]);
   });
 
-  it("accepts a session/new response whose extensionResults lack skills (goose 1.60 compatibility)", async () => {
-    // goose 1.60.2 removed the platform `skills` extension (skills are built in).
-    // It silently drops `skills` from the request, so extensionResults has no `skills` entry.
-    // The client treats skills as optional: missing from extensionResults is not fatal.
+  it("tolerates missing extensions listed in optionalExtensions", async () => {
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "analyze", "todo"]);
-    const client = makeClient(peer);
+    autoHandshake(peer, DEFAULT_LOADED);
+    const client = makeClient(peer, {
+      sessionExtensions: [...DEFAULT_SESSION_EXTENSIONS, { type: "platform", name: "skills" }],
+      optionalExtensions: ["skills"],
+    });
     await client.connect();
 
     await expect(client.newSession("/tmp/x")).resolves.toBe("sess-1");
   });
 
-  it("allows configuring optionalExtensions (e.g. disabling them)", async () => {
+  it("refuses a missing extension when optionalExtensions is empty", async () => {
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "analyze", "todo"]);
-    const client = makeClient(peer, { optionalExtensions: [] });
+    autoHandshake(peer, DEFAULT_LOADED);
+    const client = makeClient(peer, {
+      sessionExtensions: [...DEFAULT_SESSION_EXTENSIONS, { type: "platform", name: "skills" }],
+      optionalExtensions: [],
+    });
     await client.connect();
 
     await expect(client.newSession("/tmp/x")).rejects.toThrow(/missing.*skills/i);
@@ -2107,23 +2110,23 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
 
   it("refuses a session MISSING a requested extension -- the shell-less session", async () => {
     // goose skips its default developer when config.yaml says enabled:false.
-    // A session with analyze/todo/skills but no shell is accepted-then-dead:
-    // it handshakes fine and fails on the first real command.
+    // A session with analyze/todo/summon/chatrecall but no shell is
+    // accepted-then-dead: it handshakes fine and fails on the first real command.
     const peer = new FakePeer();
-    autoHandshake(peer, ["analyze", "skills", "todo"]);
+    autoHandshake(peer, ["analyze", "chatrecall", "summon", "todo"]);
     const client = makeClient(peer);
     await client.connect();
 
     await expect(client.newSession("/tmp/x")).rejects.toThrow(/missing.*developer/i);
   });
 
-  it("refuses a session missing developer even when skills is also absent", async () => {
+  it("refuses a session missing summon or chatrecall", async () => {
     const peer = new FakePeer();
-    autoHandshake(peer, ["analyze", "todo"]);
+    autoHandshake(peer, ["developer", "analyze", "todo"]);
     const client = makeClient(peer);
     await client.connect();
 
-    await expect(client.newSession("/tmp/x")).rejects.toThrow(/missing.*developer/i);
+    await expect(client.newSession("/tmp/x")).rejects.toThrow(/summon.*chatrecall|chatrecall.*summon/i);
   });
 
   it("refuses a session where an optional extension reported success:false", async () => {
@@ -2131,10 +2134,13 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
     // reported failure is not: if the serve attempted to load it and failed, that
     // is still a bad state.
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "analyze", "todo"], [
+    autoHandshake(peer, DEFAULT_LOADED, [
       { name: "skills", success: false, error: "failed to load skills" },
     ]);
-    const client = makeClient(peer);
+    const client = makeClient(peer, {
+      sessionExtensions: [...DEFAULT_SESSION_EXTENSIONS, { type: "platform", name: "skills" }],
+      optionalExtensions: ["skills"],
+    });
     await client.connect();
 
     await expect(client.newSession("/tmp/x")).rejects.toThrow(/skills/);
@@ -2153,7 +2159,7 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
     // Reported, but did not load. For the floor that is the same dead session
     // as not reported at all.
     const peer = new FakePeer();
-    autoHandshake(peer, ["analyze", "skills", "todo"], [
+    autoHandshake(peer, ["analyze", "chatrecall", "summon", "todo"], [
       { name: "developer", success: false, error: "boom" },
     ]);
     const client = makeClient(peer);
@@ -2164,12 +2170,12 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
 
   it("names surplus and missing together in one refusal", async () => {
     const peer = new FakePeer();
-    autoHandshake(peer, ["developer", "analyze", "skills", "summon"]);
+    autoHandshake(peer, ["developer", "analyze", "summon", "chatrecall", "scheduler"]);
     const client = makeClient(peer);
     await client.connect();
 
     const err = await client.newSession("/tmp/x").catch((e: Error) => e);
-    expect(String(err)).toMatch(/summon/);
+    expect(String(err)).toMatch(/scheduler/);
     expect(String(err)).toMatch(/todo/);
   });
 
