@@ -89,6 +89,8 @@ export interface SessionRecord {
    * Optional only so hand-built test records need not spell it out.
    */
   alwaysOn?: boolean;
+  /** When the pull client last read its bank (/pull/pending or /pull/drain), epoch ms. */
+  pullReadAt?: number | null;
   /**
    * The named-topic key this goose-acp session is (or may be) bound to on the
    * worker, or NULL. Pull sessions are never pinned.

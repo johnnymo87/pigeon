@@ -821,6 +821,18 @@ describe("pull routes", () => {
       expect(s.sessions.get("ses_pull")!.alwaysOn).toBe(false);
     });
 
+    it("drain and pending record the read time; an unknown session records nothing", async () => {
+      const { app, storage: s } = newApp(50_000);
+      expect(s.sessions.get("ses_pull")!.pullReadAt).toBeNull();
+      await app(new Request("http://localhost/pull/pending?session=ses_pull"));
+      expect(s.sessions.get("ses_pull")!.pullReadAt).toBe(50_000);
+      s.sessions.markPullRead("ses_pull", 1);
+      await post(app, "/pull/drain", { session_id: "ses_pull" });
+      expect(s.sessions.get("ses_pull")!.pullReadAt).toBe(50_000);
+      await app(new Request("http://localhost/pull/pending?session=ses_nobody"));
+      expect(s.sessions.get("ses_nobody")).toBeNull();
+    });
+
     it("400s on a non-boolean always_on before any write", async () => {
       const { app, storage: s } = newApp();
       const before = s.sessions.get("ses_pull")!.updatedAt;

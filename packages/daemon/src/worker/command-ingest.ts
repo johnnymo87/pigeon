@@ -5,7 +5,7 @@ import { GOOSE_BACKEND_KIND } from "../goose/backend-kind.js";
 import type { GooseSessionRunner } from "../goose/session-runner.js";
 import type { InjectedPromptsRepository } from "../storage/injected-prompts-repo";
 import type { CommandDeliveryAdapter, CommandDeliveryContext, CommandDeliveryResult } from "../adapters/types";
-import { GoosePullAdapter, bankedReplyMessage, isPullBackend } from "../adapters/goose-pull";
+import { ALWAYS_ON_READ_FRESH_MS, GoosePullAdapter, bankedReplyMessage, bankedUnreadMessage, isPullBackend } from "../adapters/goose-pull";
 import { NvimRpcAdapter } from "../adapters/nvim-rpc";
 import type { ExecuteMessage } from "./poller";
 import { formatQuestionWizardStep, displayName } from "../notification-service";
@@ -863,14 +863,17 @@ async function notifyIfBanked(
 ): Promise<void> {
   if (!result.ok || result.meta?.banked !== true) return;
   // A client that reads its bank continuously (registered with always_on) is,
-  // in effect, delivered to: the notice would be false (pigeon-9dnz).
-  if (session.alwaysOn) return;
-  await sendBestEffort(
-    options.sendChatReply,
-    msg.chatId,
-    bankedReplyMessage(session),
-    commandId,
-  );
+  // in effect, delivered to while it is reading: the notice would be false
+  // (pigeon-9dnz). Only while it is: a reader that died must still leave the
+  // human told, so a stale read gets a notice that says how stale.
+  const now = (options.now ?? Date.now)();
+  let text = bankedReplyMessage(session);
+  if (session.alwaysOn) {
+    const readAt = session.pullReadAt ?? null;
+    if (readAt !== null && now - readAt <= ALWAYS_ON_READ_FRESH_MS) return;
+    text = bankedUnreadMessage(session, readAt, now);
+  }
+  await sendBestEffort(options.sendChatReply, msg.chatId, text, commandId);
 }
 
 async function sendBestEffort(

@@ -1648,6 +1648,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         }
 
         const now = nowFn();
+        storage.sessions.markPullRead(sessionId, now);
         // Swarm rows are held (not served, not counted) if the session is not currently
         // opted into "swarm". An older or rolled-back client that does not understand
         // swarm rows would reject them, ack them (losing the peer message with no
@@ -1731,6 +1732,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         // One clock read for both queries, so an expiry between them cannot make
         // the list disagree with by_source.swarm.
         const now = nowFn();
+        if (session) storage.sessions.markPullRead(sessionId, now);
         const counts = session
           ? storage.pullInbox.pendingCounts(sessionId, now, { includeSwarm })
           : { total: 0, bySource: { [HUMAN_REPLY_SOURCE]: 0, swarm: 0 } };

@@ -83,6 +83,10 @@ export const additiveColumns = [
   // semantics as pull_sources: only /session-start writes it, and a
   // re-registration without the field resets it to NULL.
   "ALTER TABLE sessions ADD COLUMN always_on INTEGER DEFAULT NULL",
+  // When the pull client last read its bank (/pull/pending or /pull/drain).
+  // always_on silences the Banked notice only while this is recent, so a reader
+  // that died still leaves the human told (pigeon-9dnz).
+  "ALTER TABLE sessions ADD COLUMN pull_read_at INTEGER DEFAULT NULL",
   // The named-topic key a goose-acp session is bound to (a stall-watch
   // coordinator), written before the worker bind and cleared on unbind.
   // Non-NULL pins the row against the 7-day reaper, which instead re-registers

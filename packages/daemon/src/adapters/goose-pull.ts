@@ -208,3 +208,20 @@ export function bankedReplyMessage(session: SessionRecord): string {
     `messages when it next runs, not immediately.`
   );
 }
+
+/**
+ * How recent an always_on client's last read must be for its banked replies to
+ * go without a notice (pigeon-9dnz). Its reader polls every few seconds, so
+ * thirty seconds of silence means it is not reading.
+ */
+export const ALWAYS_ON_READ_FRESH_MS = 30_000;
+
+/** The notice for an always_on session whose reader has stopped reading. */
+export function bankedUnreadMessage(session: SessionRecord, readAt: number | null, now: number): string {
+  const name = session.label || session.title || session.sessionId;
+  const since =
+    readAt === null
+      ? "has not read its messages since this daemon knew it"
+      : `has not read its messages for ${Math.max(1, Math.round((now - readAt) / 60_000))} min`;
+  return `Banked for ${name}, but its reader ${since}, so this waits until it is back.`;
+}

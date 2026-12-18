@@ -67,6 +67,7 @@ function asSession(row: SqlRow): SessionRecord {
     backendAuthToken: (row.backend_auth_token as string | null) ?? null,
     pullSources: parsePullSources(row.pull_sources),
     alwaysOn: Number(row.always_on) === 1,
+    pullReadAt: row.pull_read_at == null ? null : Number(row.pull_read_at),
     boundTopicKey: (row.bound_topic_key as string | null | undefined) ?? null,
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
@@ -368,6 +369,14 @@ export class SessionRepository {
       .prepare("UPDATE sessions SET always_on = ?, updated_at = ? WHERE session_id = ?")
       .run(alwaysOn ? 1 : null, now, sessionId);
     return result.changes > 0;
+  }
+
+  /**
+   * Record that the pull client just read its bank (pigeon-9dnz). Touches
+   * nothing else: not updated_at, and not the reaper's clock.
+   */
+  markPullRead(sessionId: string, now = Date.now()): void {
+    this.db.prepare("UPDATE sessions SET pull_read_at = ? WHERE session_id = ?").run(now, sessionId);
   }
 
   /**
