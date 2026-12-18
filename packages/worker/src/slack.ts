@@ -59,6 +59,11 @@ const REJECTED_ERRORS = new Set([
   "no_text",
   "too_many_attachments",
   "markdown_text_conflict",
+  // A reply into a thread Slack will not take (pigeon-9dnz): the same payload cannot succeed, but
+  // the same text unthreaded can, which is the daemon /alert ladder's next rung.
+  "cannot_reply_to_message",
+  "restricted_action_thread_locked",
+  "restricted_action_non_threadable_channel",
 ]);
 
 const DEFAULT_RETRY_AFTER_SECONDS = 1;

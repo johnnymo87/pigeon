@@ -65,7 +65,7 @@ function parseChatId(v: unknown): string | null {
   return typeof v === "string" || typeof v === "number" ? String(v) || null : null;
 }
 
-/** A Slack message ts (`1700000001.000100`). */
+/** A Slack message ts (`1700000001.000100`). Same pattern as the daemon's /alert check (app.ts): keep them equal. */
 function isSlackTs(v: unknown): v is string {
   return typeof v === "string" && /^\d{1,12}\.\d{1,6}$/.test(v);
 }

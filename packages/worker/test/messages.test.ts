@@ -145,6 +145,17 @@ describe("POST /messages/send (Slack)", () => {
     expect(slackCalls[1]!.params.get("thread_ts")).toBeNull();
   });
 
+  test("Slack refusing the thread is the provider's 400 (rejected_format), not a broken worker (pigeon-9dnz)", async () => {
+    for (const error of ["cannot_reply_to_message", "restricted_action_thread_locked", "restricted_action_non_threadable_channel"]) {
+      resetSlackCalls();
+      slackRaw({ data: JSON.stringify({ ok: false, error }) });
+      slackRaw({ data: JSON.stringify({ ok: false, error }) });
+      const res = await send({ chatId: CH, text: "x", messageThreadId: thread, threadTs: "1765432100.123456" });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ ok: false, provider: { status: 400 }, errorClass: "rejected_format" });
+    }
+  });
+
   test("a malformed threadTs, or one with no conversation, is a 400 that calls nothing (pigeon-9dnz)", async () => {
     expect((await send({ chatId: CH, text: "x", messageThreadId: thread, threadTs: "abc" })).status).toBe(400);
     expect((await send({ chatId: CH, text: "x", messageThreadId: thread, threadTs: 1765432100.1 })).status).toBe(400);

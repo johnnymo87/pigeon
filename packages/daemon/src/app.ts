@@ -935,7 +935,9 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         const remaining = () =>
           Math.max(ALERT_MIN_SEND_MS, PLAIN_ALERT_TIMEOUT_MS - (Date.now() - startedAt));
         // A Slack thread to answer in (pigeon-9dnz): the ts of a message in the topic's channel,
-        // as a pull row gave it. Only with a topic; malformed is the caller's error.
+        // as a pull row gave it. Only with a topic; malformed is the caller's error. The pattern
+        // matches the worker's /messages/send check (messages.ts isSlackTs): keep them equal, or
+        // the worker's 400 reads as a broken worker and the alert goes direct.
         if (body.thread_ts !== undefined && body.thread_ts !== null && (typeof body.thread_ts !== "string" || !/^\d{1,12}\.\d{1,6}$/.test(body.thread_ts))) {
           return Response.json({ error: "invalid_thread_ts" }, { status: 400 });
         }
@@ -973,7 +975,8 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         // avoid a duplicate post. Rungs: recreate a deleted topic once; drop the
         // buttons; move to General (buttons restored); drop the buttons again.
         // The topic is dropped at most once and never restored, so this ends at
-        // a plain alert in General after at most five sends.
+        // a plain alert in General after at most five sends (six when a
+        // thread_ts is unthreaded first, pigeon-9dnz).
         let replyMarkup = keyboard;
         let thread = resolvedTopic?.messageThreadId;
         // The chat the worker says the topic is in (pigeon-4ogz.5). Only a Slack address is
@@ -1017,8 +1020,10 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
                 threadTs = undefined; // a new conversation has none of the old one's messages
                 topicChat = slackChat(again);
               } else if (threadTs !== undefined && thread !== undefined) {
-                // The reply's thread is the likeliest culprit (its parent gone, say): post it in
-                // the conversation instead, before touching buttons or the topic.
+                // The reply's thread is the likeliest culprit (a locked or non-threadable thread,
+                // which the worker relays as a 400): post it in the conversation instead, before
+                // touching buttons or the topic. A parent that was deleted is not caught here:
+                // Slack may accept that reply and leave it unseen.
                 console.warn(`[alert] the chat rejected the alert in thread ${threadTs} (${err.message}); posting it unthreaded`);
                 threadTs = undefined;
               } else if (replyMarkup) {

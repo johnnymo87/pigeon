@@ -231,7 +231,7 @@ describe("POST /alert", () => {
     it("a 400 in the thread: resend in the topic unthreaded, keeping the buttons (pigeon-9dnz)", async () => {
       const resolveNamedTopic = vi.fn().mockResolvedValue({ messageThreadId: 77, created: false });
       const lookupTopics = vi.fn().mockResolvedValue({ s1: { chatId: "slack:T1", messageThreadId: 42, state: "open", url: URL42 } });
-      const bad = () => new ChatSendError(400, "chat send returned 400", "thread_not_found", "rejected_format");
+      const bad = () => new ChatSendError(400, "chat send returned 400", "slack rejected the message: cannot_reply_to_message", "rejected_format");
       sendPlainAlert.mockRejectedValueOnce(bad()).mockResolvedValueOnce(undefined);
       const app = createApp(storage!, { nowFn: () => 1000, notifier: makeNotifier(true), resolveNamedTopic, lookupTopics });
       const res = await post(app, {
