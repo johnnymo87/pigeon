@@ -99,6 +99,12 @@ export interface PlainAlertOptions {
    */
   messageThreadId?: number;
   /**
+   * Slack: reply in the thread whose parent has this ts, inside the
+   * `messageThreadId` conversation (pigeon-9dnz). Ignored without it, and by
+   * the direct path (which can only reach #alerts).
+   */
+  threadTs?: string;
+  /**
    * The chat `messageThreadId` belongs to, when the worker named it (`/topics/named` returns
    * `chatId`, pigeon-4ogz.5): a `slack:<team>` address for a Slack channel. Absent means the
    * machine's own `#alerts`.

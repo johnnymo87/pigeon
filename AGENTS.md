@@ -582,6 +582,8 @@ Note what this does *not* change: a genuine non-abort `Error` under `errors-only
 
 **`strict_topic: true` on `POST /alert`** (only meaningful with `topic`) makes the alert refuse rather than fall back to `#alerts`: an unresolvable topic returns `502 {error: "topic_unavailable"}` with nothing sent, and a provider 400 that survives dropping the buttons returns `502 {error: "rejected_in_topic"}`. Recreating a deleted thread still happens, since that stays in a topic. Use it when the text belongs only to that topic, for example because it quotes something typed there.
 
+**`thread_ts` on `POST /alert` (`pigeon-9dnz`)** posts the alert as a reply in that Slack thread of the topic's channel. It is the `message_ts` (or `thread_ts`) of a pull row from the same channel, so a reader can answer a message under it. It needs `topic` and a Slack ts (`400 invalid_thread_ts` / `thread_ts needs a topic`, nothing sent). A chat 400 with it set (Slack's `cannot_reply_to_message`, `restricted_action_thread_locked`, `restricted_action_non_threadable_channel` are relayed as `rejected_format` 400s) is retried once in the topic unthreaded before the ladder's other rungs; a recreated topic drops it, and so does a topic that does not resolve without `strict_topic` (the alert goes to `#alerts` unthreaded). A parent that was deleted is not caught: Slack may accept the reply and leave it unseen. Underneath, worker `/messages/send` takes `threadTs` (only with `messageThreadId`) and Slack `sendMessage` sets `thread_ts`. An older worker ignores it and posts unthreaded. `/alert` still answers 204: it does not return the posted message's id.
+
 ### Media Relay
 
 Files posted in a session's channel (up to 10 per message) are relayed to OpenCode sessions via R2:

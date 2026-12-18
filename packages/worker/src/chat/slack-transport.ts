@@ -539,6 +539,8 @@ export function createSlackTransport(deps: SlackTransportDeps): ChatTransport {
      * falls back to a plain `sendMessage` (and so to this retry).
      */
     plainOnRejection: boolean;
+    /** Reply in this thread of the target conversation (pigeon-9dnz). */
+    threadTs?: string;
     signal?: AbortSignal;
   }
 
@@ -559,6 +561,7 @@ export function createSlackTransport(deps: SlackTransportDeps): ChatTransport {
             {
               channel: target.channelId,
               text: message.text,
+              ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
               ...(withBlocks ? { blocks: message.blocks } : {}),
               unfurl_links: false,
               unfurl_media: false,
@@ -703,6 +706,8 @@ export function createSlackTransport(deps: SlackTransportDeps): ChatTransport {
         messageThreadId: options.messageThreadId,
         recordText: options.text,
         plainOnRejection: true,
+        // Only into a conversation the caller named: #alerts' threads are not the caller's to answer.
+        ...(options.threadTs && options.messageThreadId !== undefined ? { threadTs: options.threadTs } : {}),
         notifyOwner: options.notifyOwner,
         notifyCategory: options.notifyCategory,
         build: (notify) =>

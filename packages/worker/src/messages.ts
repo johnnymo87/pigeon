@@ -65,6 +65,11 @@ function parseChatId(v: unknown): string | null {
   return typeof v === "string" || typeof v === "number" ? String(v) || null : null;
 }
 
+/** A Slack message ts (`1700000001.000100`). Same pattern as the daemon's /alert check (app.ts): keep them equal. */
+function isSlackTs(v: unknown): v is string {
+  return typeof v === "string" && /^\d{1,12}\.\d{1,6}$/.test(v);
+}
+
 function isPositiveInt(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v > 0;
 }
@@ -213,16 +218,23 @@ export async function handleSendMessage(env: Env, request: Request): Promise<Res
   const timeoutMs = parseTimeout(body.timeoutMs);
   const thread = body.messageThreadId ?? undefined;
   const entities = body.entities ?? undefined;
+  // A Slack thread to reply in (pigeon-9dnz): only with the conversation it lives in.
+  const threadTs = body.threadTs ?? undefined;
   if (
     (chatGiven && !chatId) ||
     !text ||
     urlButtons === null ||
     timeoutMs === null ||
     (thread !== undefined && !isPositiveInt(thread)) ||
-    (entities !== undefined && !Array.isArray(entities))
+    (entities !== undefined && !Array.isArray(entities)) ||
+    (threadTs !== undefined && (thread === undefined || !isSlackTs(threadTs)))
   ) {
     return Response.json(
-      { error: "text is required; chatId, messageThreadId, entities, urlButtons and timeoutMs must be well-formed" },
+      {
+        error:
+          "text is required; chatId, messageThreadId, entities, urlButtons, threadTs and timeoutMs must be well-formed " +
+          "(threadTs only with messageThreadId)",
+      },
       { status: 400 },
     );
   }
@@ -237,6 +249,7 @@ export async function handleSendMessage(env: Env, request: Request): Promise<Res
         text,
         ...(entities !== undefined ? { entities: entities as unknown[] } : {}),
         ...(addr.threadId !== undefined ? { messageThreadId: addr.threadId } : {}),
+        ...(threadTs !== undefined && addr.threadId !== undefined ? { threadTs: threadTs as string } : {}),
         ...(urlButtons && urlButtons.length > 0 ? { replyMarkup: { inline_keyboard: urlButtons } } : {}),
         // `notifyOwner: true` (an error-severity alert, pigeon-4ogz.5) asks for the owner
         // mention under the `errors` category; SLACK_NOTIFY_OWNER decides.
