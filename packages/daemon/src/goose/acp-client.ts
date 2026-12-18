@@ -348,15 +348,28 @@ export type GooseExtensionSpec =
   | { type: "platform"; name: string; available_tools?: string[] };
 
 /**
- * The extensions every session requests: developer, analyze, todo, skills.
+ * The extensions every session requests: developer, analyze, todo, summon,
+ * chatrecall.
  *
- * Decided 2026-09-23 -- eng-agent-platform
- * docs/plans/2026-09-22-goose-extension-defaults-design.md (5-7.1, 9), bead
- * eng-agent-platform-8jk. That doc judges each goose 1.48.0 extension; the short
- * version is that these four neither widen the session, act outside it, nor
- * read more than `shell` already can, while summon (`delegate`), orchestrator,
- * scheduler, Extension Manager and code_execution each fail at least one of
- * those tests.
+ * Matches `~/.config/goose/config.yaml` (workstation `users/dev/goose-config.nix`)
+ * and what `honk launch` / `honk chat` sessions receive on goose 1.60+.
+ *
+ * History:
+ * - 2026-09-23 (`eng-agent-platform-8jk`, goose 1.48.0): set to
+ *   `[developer, analyze, todo, skills]`, excluding `summon` because subagents
+ *   had no hook guard and inherited all parent tools, and `chatrecall` as low
+ *   value at the time.
+ * - 2026-12-18 (`pigeon-o2p2`, goose 1.63.0): re-checked `8jk` and added
+ *   `summon` and `chatrecall`, dropping dead `skills` (removed upstream in
+ *   goose 1.60; skills are now a built-in `load_skill` tool). On patched goose
+ *   (>= v1.54.0-patched.10, patch 16 / johnnymo87/goose#9), `summon` is scoped
+ *   by `GOOSE_SUBAGENT_ROLES_DIR` (scanned first so repo files cannot shadow
+ *   roles) and `GOOSE_SUBAGENT_DEFAULT_RECIPE` (read-only default with
+ *   `ro-shell`), enforced in `config.yaml` by `goose-config-enforce`.
+ *   `chatrecall` is read-only SQL over goose's `sessions.db` (already cleared
+ *   in 8jk §4.1 and enabled globally in `honk-9qf.20`). Dangerous extensions
+ *   (`extensionmanager`, `scheduler`, `code_execution`, `apps`, `tom`) remain
+ *   excluded and refused by `assertExactExtensions`.
  *
  * `developer` is REQUESTED, not left to the serve's floor. With no
  * `--with-builtin`, goose loads its default developer only if config.yaml does
@@ -375,21 +388,18 @@ export const DEFAULT_SESSION_EXTENSIONS: GooseExtensionSpec[] = [
   { type: "platform", name: "developer" },
   { type: "platform", name: "analyze" },
   { type: "platform", name: "todo" },
-  { type: "platform", name: "skills" },
+  { type: "platform", name: "summon" },
+  { type: "platform", name: "chatrecall" },
 ];
 
 /**
  * Extensions that are requested by default, but whose omission from
  * `extensionResults` is tolerated.
  *
- * goose 1.60.2 removed the platform `skills` extension (skills are now a
- * built-in `load_skill` tool). goose 1.60 silently drops a requested `skills`
- * extension, so `session/new`'s `extensionResults` has no `skills` entry.
- * goose 1.54 has the platform extension and reports it. Treating it as optional
- * allows pigeon to work against both versions without weakening checks for
- * `developer`, `analyze`, or `todo`.
+ * Empty since `pigeon-o2p2` dropped the removed `skills` platform extension;
+ * every extension in `DEFAULT_SESSION_EXTENSIONS` must report loaded.
  */
-export const DEFAULT_OPTIONAL_EXTENSIONS: string[] = ["skills"];
+export const DEFAULT_OPTIONAL_EXTENSIONS: string[] = [];
 
 /**
  * What a bare `goose serve` loads unconditionally, and therefore what the
