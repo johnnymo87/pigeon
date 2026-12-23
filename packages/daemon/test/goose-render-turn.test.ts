@@ -6,6 +6,7 @@ import {
   honkReasonDetail,
   renderHookTurn,
   TRUNCATION_NOTICE,
+  unavailableReplyText,
 } from "../src/goose/render-turn.js";
 
 describe("capText", () => {
@@ -83,6 +84,29 @@ describe("emptyReplyText", () => {
   });
 });
 
+describe("unavailableReplyText", () => {
+  it("returns default unavailable wording for end_turn or missing stopReason", () => {
+    expect(unavailableReplyText("end_turn")).toBe(
+      "goose reply text is unavailable (honkd did not include it).",
+    );
+    expect(unavailableReplyText(undefined)).toBe(
+      "goose reply text is unavailable (honkd did not include it).",
+    );
+    expect(unavailableReplyText(null)).toBe(
+      "goose reply text is unavailable (honkd did not include it).",
+    );
+    expect(unavailableReplyText("")).toBe(
+      "goose reply text is unavailable (honkd did not include it).",
+    );
+  });
+
+  it("includes stopReason when not end_turn", () => {
+    expect(unavailableReplyText("max_tokens")).toBe(
+      "goose reply text is unavailable (honkd did not include it; stopReason: max_tokens).",
+    );
+  });
+});
+
 describe("renderHookTurn", () => {
   it("renders end_turn with text", () => {
     const res = renderHookTurn({
@@ -96,23 +120,32 @@ describe("renderHookTurn", () => {
     });
   });
 
-  it("renders end_turn with empty text", () => {
-    const res1 = renderHookTurn({
+  it("renders end_turn with confirmed empty text vs omitted/null final_text", () => {
+    const resEmpty = renderHookTurn({
       stop_reason: "end_turn",
       final_text: "",
     });
-    expect(res1).toEqual({
+    expect(resEmpty).toEqual({
       message: "goose ended the turn without a reply.",
       event: "Stop",
       errorKind: undefined,
     });
 
-    const res2 = renderHookTurn({
+    const resNull = renderHookTurn({
       stop_reason: "end_turn",
       final_text: null,
     });
-    expect(res2).toEqual({
-      message: "goose ended the turn without a reply.",
+    expect(resNull).toEqual({
+      message: "goose reply text is unavailable (honkd did not include it).",
+      event: "Stop",
+      errorKind: undefined,
+    });
+
+    const resOmitted = renderHookTurn({
+      stop_reason: "end_turn",
+    });
+    expect(resOmitted).toEqual({
+      message: "goose reply text is unavailable (honkd did not include it).",
       event: "Stop",
       errorKind: undefined,
     });
@@ -256,10 +289,20 @@ describe("renderHookTurn", () => {
 
     const resEmpty = renderHookTurn({
       stop_reason: "max_tokens",
-      final_text: null,
+      final_text: "",
     });
     expect(resEmpty).toEqual({
       message: "goose ended the turn without a reply (stopReason: max_tokens).",
+      event: "Error",
+      errorKind: "goose-stop-max_tokens",
+    });
+
+    const resUnavailable = renderHookTurn({
+      stop_reason: "max_tokens",
+      final_text: null,
+    });
+    expect(resUnavailable).toEqual({
+      message: "goose reply text is unavailable (honkd did not include it; stopReason: max_tokens).",
       event: "Error",
       errorKind: "goose-stop-max_tokens",
     });

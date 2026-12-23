@@ -8,7 +8,7 @@ import {
   type DeliverOutcome,
   type GooseQueueSnapshot,
 } from "./goose/session-runner.js";
-import { renderHookTurn, capText, type HookTurnEndedEvent } from "./goose/render-turn.js";
+import { renderHookTurn, capText, honkReasonDetail, type HookTurnEndedEvent } from "./goose/render-turn.js";
 import { parseGooseUsage } from "./goose/usage-footer.js";
 import { isNotifyPolicy, NOTIFY_POLICIES, type NotifyPolicy } from "./storage/session-origin-repo";
 import { PLAIN_ALERT_TIMEOUT_MS, ChatSendError, type StopNotifier } from "./notification-service";
@@ -408,6 +408,14 @@ export interface AppOptions {
    * want to touch the host's goose sessions.db.
    */
   lookupGooseModel?: (backendSessionId: string) => string | undefined;
+  /**
+   * Optional read-only fallback lookup for a turn's assistant reply text in
+   * goose's `sessions.db` when honkd emits `turn.ended` without `final_text`
+   * (e.g., side-connection export timeout on a large session). Wired to
+   * `lookupGooseSessionTurnText` in index.ts; omitted in tests that do not want
+   * to touch the host's goose sessions.db.
+   */
+  lookupGooseTurnText?: (backendSessionId: string, promptText: string) => string | undefined;
   /**
    * Tap invoked on every validated `POST /goose/turn-event` BEFORE `getByBackendSessionId`,
    * `notify=false`, and `own_turn` filters so remote-launched sessions relay all turns back
@@ -2812,7 +2820,35 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
               // Fail open.
             }
           }
-          const r = renderHookTurn(body as HookTurnEndedEvent, {
+          const ev = body as HookTurnEndedEvent;
+          let renderEv = ev;
+          let finalTextNote =
+            ev.final_text == null ? " finalText=missing" : ev.final_text === "" ? " finalText=empty" : "";
+          const isCancelled =
+            ev.honk_reason === "cancelled" || (ev.stop_reason === "cancelled" && !ev.honk_reason);
+          const hasError = typeof ev.error === "string" && ev.error !== "";
+          const hasDetail = honkReasonDetail(ev.stop_reason, ev.honk_reason) !== undefined;
+          if (
+            ev.final_text == null &&
+            !isCancelled &&
+            !hasError &&
+            !hasDetail &&
+            typeof ev.prompt_text === "string" &&
+            ev.prompt_text !== "" &&
+            opts.lookupGooseTurnText
+          ) {
+            try {
+              const recovered = opts.lookupGooseTurnText(backendSessionIdOf(row), ev.prompt_text);
+              if (typeof recovered === "string") {
+                renderEv = { ...ev, final_text: recovered };
+                finalTextNote =
+                  recovered === "" ? " finalText=recovered_empty_db" : " finalText=recovered_db";
+              }
+            } catch {
+              // Fail open: fall through to unavailableReplyText.
+            }
+          }
+          const r = renderHookTurn(renderEv, {
             includeCost: !isCoordinator,
             model,
           });
@@ -2828,7 +2864,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           );
           const outcome = res.status === 202 || res.status === 200 ? "queued" : `error_${res.status}`;
           console.log(
-            `[goose-turn-event] type=${body.type} sessionId=${row.sessionId} upstream=${body.upstream_id} outcome=${outcome}`,
+            `[goose-turn-event] type=${body.type} sessionId=${row.sessionId} upstream=${body.upstream_id} outcome=${outcome}${finalTextNote}`,
           );
           return res;
         }

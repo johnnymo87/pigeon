@@ -64,6 +64,16 @@ export function emptyReplyText(stopReason?: string | null): string {
     : "goose ended the turn without a reply.";
 }
 
+/**
+ * Standard wording when honkd omits final_text (e.g., side-connection export
+ * timed out or failed) so pigeon cannot tell whether goose replied.
+ */
+export function unavailableReplyText(stopReason?: string | null): string {
+  return stopReason && stopReason !== "end_turn"
+    ? `goose reply text is unavailable (honkd did not include it; stopReason: ${stopReason}).`
+    : "goose reply text is unavailable (honkd did not include it).";
+}
+
 export interface HookTurnEndedEvent {
   v?: number;
   type?: string;
@@ -131,8 +141,10 @@ export function renderHookTurn(
       message = errText ? `${detail}\n\n${errText}` : detail;
     } else if (errText) {
       message = errText;
-    } else {
+    } else if (ev.final_text === "") {
       message = emptyReplyText(ev.stop_reason);
+    } else {
+      message = unavailableReplyText(ev.stop_reason);
     }
   } else {
     message = body;

@@ -55,6 +55,7 @@ import { createMarkGooseRemoteReachable } from "./goose/remote-reachable.js";
 import { createChatReplySender } from "./worker/reply-factory";
 import { GOOSE_BACKEND_KIND } from "./goose/backend-kind.js";
 import { lookupGooseSessionModel } from "./goose/model-lookup.js";
+import { lookupGooseSessionTurnText } from "./goose/turn-text-lookup.js";
 import { coordinatorProgram } from "./swarm/coordinators";
 import { gooseControlVerdict } from "./goose/control-guard.js";
 import { dropGooseRunnerWithSwarmNotify } from "./goose/runner-rotation.js";
@@ -1053,6 +1054,8 @@ const app = createApp(storage, {
     ? (sid, cmdIds) => gooseRunners.dismissQueued(sid, cmdIds)
     : undefined,
   lookupGooseModel: (backendSessionId) => lookupGooseSessionModel(backendSessionId),
+  lookupGooseTurnText: (backendSessionId, promptText) =>
+    lookupGooseSessionTurnText(backendSessionId, promptText),
   onGooseTurnEvent: remoteTurnRelay ? (ev) => remoteTurnRelay.onTurnEvent(ev) : undefined,
   markGooseRemoteReachable,
   sessionRename: {

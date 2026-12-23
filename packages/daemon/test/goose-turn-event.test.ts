@@ -934,5 +934,120 @@ describe("POST /goose/turn-event", () => {
       const text = (JSON.parse(row.payload) as { messages: Array<{ text: string }> }).messages[0]!.text;
       expect(text).not.toContain("🧠");
     });
+
+    it("turn.ended with omitted final_text reports unavailable instead of without a reply", async () => {
+      const app = newApp(1_000);
+      const sid = await registerGoose(app, "goose-export-timeout");
+
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-export-timeout",
+        upstream_id: "u-missing",
+        stop_reason: "end_turn",
+      });
+
+      const missingRow = storage!.outbox.getByNotificationId(`s:${sid}:h-u-missing`)!;
+      const missingText = (JSON.parse(missingRow.payload) as { messages: Array<{ text: string }> }).messages[0]!.text;
+      expect(missingText).toContain("goose reply text is unavailable (honkd did not include it).");
+      expect(missingText).not.toContain("without a reply");
+
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-export-timeout",
+        upstream_id: "u-empty",
+        stop_reason: "end_turn",
+        final_text: "",
+      });
+
+      const emptyRow = storage!.outbox.getByNotificationId(`s:${sid}:h-u-empty`)!;
+      const emptyText = (JSON.parse(emptyRow.payload) as { messages: Array<{ text: string }> }).messages[0]!.text;
+      expect(emptyText).toContain("goose ended the turn without a reply.");
+    });
+
+    it("turn.ended with omitted final_text recovers real reply via lookupGooseTurnText", async () => {
+      const calls: Array<[string, string]> = [];
+      const app = newApp(1_000, {
+        lookupGooseTurnText: (sid: string, prompt: string) => {
+          calls.push([sid, prompt]);
+          if (prompt === "has-reply") return "Recovered final reply from DB.";
+          if (prompt === "truly-empty") return "";
+          if (prompt === "throws") throw new Error("db locked");
+          return undefined;
+        },
+      });
+      const sid = await registerGoose(app, "goose-db-recover");
+
+      // 1. Omitted final_text with real reply in DB -> posts recovered reply
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-db-recover",
+        upstream_id: "u-rec-1",
+        prompt_text: "has-reply",
+        stop_reason: "end_turn",
+      });
+      const r1 = storage!.outbox.getByNotificationId(`s:${sid}:h-u-rec-1`)!;
+      const t1 = (JSON.parse(r1.payload) as { messages: Array<{ text: string }> }).messages[0]!.text;
+      expect(t1).toContain("Recovered final reply from DB.");
+      expect(t1).not.toContain("unavailable");
+      expect(t1).not.toContain("without a reply");
+
+      // 2. Omitted final_text where DB confirms empty -> posts emptyReplyText
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-db-recover",
+        upstream_id: "u-rec-2",
+        prompt_text: "truly-empty",
+        stop_reason: "end_turn",
+      });
+      const r2 = storage!.outbox.getByNotificationId(`s:${sid}:h-u-rec-2`)!;
+      const t2 = (JSON.parse(r2.payload) as { messages: Array<{ text: string }> }).messages[0]!.text;
+      expect(t2).toContain("goose ended the turn without a reply.");
+
+      // 3. Lookup throws -> fails open to unavailableReplyText
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-db-recover",
+        upstream_id: "u-rec-3",
+        prompt_text: "throws",
+        stop_reason: "end_turn",
+      });
+      const r3 = storage!.outbox.getByNotificationId(`s:${sid}:h-u-rec-3`)!;
+      const t3 = (JSON.parse(r3.payload) as { messages: Array<{ text: string }> }).messages[0]!.text;
+      expect(t3).toContain("goose reply text is unavailable (honkd did not include it).");
+
+      // 4. Confirmed empty (final_text: ""), error, and cancelled do NOT call lookupGooseTurnText
+      const callsBefore = calls.length;
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-db-recover",
+        upstream_id: "u-rec-4",
+        prompt_text: "has-reply",
+        stop_reason: "end_turn",
+        final_text: "",
+      });
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-db-recover",
+        upstream_id: "u-rec-5",
+        prompt_text: "has-reply",
+        stop_reason: "cancelled",
+      });
+      await postTurnEvent(app, {
+        v: 1,
+        type: "turn.ended",
+        session_id: "goose-db-recover",
+        upstream_id: "u-rec-6",
+        prompt_text: "has-reply",
+        error: "boom",
+      });
+      expect(calls.length).toBe(callsBefore);
+    });
   });
 });
