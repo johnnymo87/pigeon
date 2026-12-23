@@ -968,6 +968,7 @@ describe("POST /goose/turn-event", () => {
 
     it("turn.ended with omitted final_text recovers real reply via lookupGooseTurnText", async () => {
       const calls: Array<[string, string]> = [];
+      const tapped: Array<{ upstream_id: string; final_text: string | null }> = [];
       const app = newApp(1_000, {
         lookupGooseTurnText: (sid: string, prompt: string) => {
           calls.push([sid, prompt]);
@@ -976,10 +977,13 @@ describe("POST /goose/turn-event", () => {
           if (prompt === "throws") throw new Error("db locked");
           return undefined;
         },
+        onGooseTurnEvent: (ev: { upstream_id: string; final_text: string | null }) => {
+          tapped.push({ upstream_id: ev.upstream_id, final_text: ev.final_text });
+        },
       });
       const sid = await registerGoose(app, "goose-db-recover");
 
-      // 1. Omitted final_text with real reply in DB -> posts recovered reply
+      // 1. Omitted final_text with real reply in DB -> posts recovered reply and forwards to tap
       await postTurnEvent(app, {
         v: 1,
         type: "turn.ended",
@@ -993,6 +997,9 @@ describe("POST /goose/turn-event", () => {
       expect(t1).toContain("Recovered final reply from DB.");
       expect(t1).not.toContain("unavailable");
       expect(t1).not.toContain("without a reply");
+      expect(tapped.find((e) => e.upstream_id === "u-rec-1")?.final_text).toBe(
+        "Recovered final reply from DB.",
+      );
 
       // 2. Omitted final_text where DB confirms empty -> posts emptyReplyText
       await postTurnEvent(app, {

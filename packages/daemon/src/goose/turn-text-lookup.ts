@@ -23,7 +23,7 @@
 import BetterSqlite3 from "better-sqlite3";
 import { defaultGooseSessionsDbPath } from "./model-lookup.js";
 
-const MAX_SCAN_MESSAGES = 400;
+const MAX_SCAN_MESSAGES = 1000;
 const HONKD_MAX_TEXT_BYTES = 256 * 1024;
 
 const loggedErrors = new Set<string>();

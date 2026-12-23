@@ -2699,18 +2699,58 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           return Response.json({ error: "upstream_id is required" }, { status: 400 });
         }
 
+        // Recover missing final_text from goose's local sessions.db once (before
+        // both the remote-turn-relay tap and local turn.ended rendering) when
+        // honkd's side-connection export failed/timed out on a non-error,
+        // non-cancelled turn with no honk_reason detail.
+        let recoveredFinalText: string | undefined;
+        let finalTextNote = "";
+        if (body.type === "turn.ended") {
+          const ev = body as HookTurnEndedEvent;
+          finalTextNote =
+            ev.final_text == null ? " finalText=missing" : ev.final_text === "" ? " finalText=empty" : "";
+          const isCancelled =
+            ev.honk_reason === "cancelled" || (ev.stop_reason === "cancelled" && !ev.honk_reason);
+          const hasError = typeof ev.error === "string" && ev.error !== "";
+          const hasDetail = honkReasonDetail(ev.stop_reason, ev.honk_reason) !== undefined;
+          if (
+            ev.final_text == null &&
+            !isCancelled &&
+            !hasError &&
+            !hasDetail &&
+            typeof ev.prompt_text === "string" &&
+            ev.prompt_text !== "" &&
+            opts.lookupGooseTurnText
+          ) {
+            try {
+              const recovered = opts.lookupGooseTurnText(body.session_id, ev.prompt_text);
+              if (typeof recovered === "string") {
+                recoveredFinalText = recovered;
+                finalTextNote =
+                  recovered === "" ? " finalText=recovered_empty_db" : " finalText=recovered_db";
+              }
+            } catch {
+              // Fail open: fall through to unavailableReplyText.
+            }
+          }
+        }
+
         // Tap BEFORE session lookup / notify=false / own_turn filters so remote-launched
         // sessions relay every turn back to their launching machine even for own turns or
         // after a 7-day session-reaper cleanup.
         if (opts.onGooseTurnEvent) {
           try {
+            const tapFinalText =
+              typeof body.final_text === "string"
+                ? body.final_text
+                : recoveredFinalText ?? null;
             opts.onGooseTurnEvent({
               type: body.type,
               session_id: body.session_id,
               upstream_id: body.upstream_id,
               at_ms: typeof body.at_ms === "number" ? body.at_ms : undefined,
               prompt_text: typeof body.prompt_text === "string" ? body.prompt_text : null,
-              final_text: typeof body.final_text === "string" ? body.final_text : null,
+              final_text: tapFinalText,
               stop_reason: typeof body.stop_reason === "string" ? body.stop_reason : null,
               honk_reason: typeof body.honk_reason === "string" ? body.honk_reason : null,
               error: typeof body.error === "string" ? body.error : null,
@@ -2821,33 +2861,8 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
             }
           }
           const ev = body as HookTurnEndedEvent;
-          let renderEv = ev;
-          let finalTextNote =
-            ev.final_text == null ? " finalText=missing" : ev.final_text === "" ? " finalText=empty" : "";
-          const isCancelled =
-            ev.honk_reason === "cancelled" || (ev.stop_reason === "cancelled" && !ev.honk_reason);
-          const hasError = typeof ev.error === "string" && ev.error !== "";
-          const hasDetail = honkReasonDetail(ev.stop_reason, ev.honk_reason) !== undefined;
-          if (
-            ev.final_text == null &&
-            !isCancelled &&
-            !hasError &&
-            !hasDetail &&
-            typeof ev.prompt_text === "string" &&
-            ev.prompt_text !== "" &&
-            opts.lookupGooseTurnText
-          ) {
-            try {
-              const recovered = opts.lookupGooseTurnText(backendSessionIdOf(row), ev.prompt_text);
-              if (typeof recovered === "string") {
-                renderEv = { ...ev, final_text: recovered };
-                finalTextNote =
-                  recovered === "" ? " finalText=recovered_empty_db" : " finalText=recovered_db";
-              }
-            } catch {
-              // Fail open: fall through to unavailableReplyText.
-            }
-          }
+          const renderEv =
+            recoveredFinalText !== undefined ? { ...ev, final_text: recoveredFinalText } : ev;
           const r = renderHookTurn(renderEv, {
             includeCost: !isCoordinator,
             model,
