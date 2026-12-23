@@ -4,6 +4,7 @@ import {
   DEFAULT_MAX_TRANSCRIPT_BYTES,
   emptyReplyText,
   honkReasonDetail,
+  recoveredFromDbWarning,
   renderHookTurn,
   TRUNCATION_NOTICE,
   unavailableReplyText,
@@ -85,24 +86,35 @@ describe("emptyReplyText", () => {
 });
 
 describe("unavailableReplyText", () => {
-  it("returns default unavailable wording for end_turn or missing stopReason", () => {
-    expect(unavailableReplyText("end_turn")).toBe(
-      "goose reply text is unavailable (honkd did not include it).",
-    );
-    expect(unavailableReplyText(undefined)).toBe(
-      "goose reply text is unavailable (honkd did not include it).",
-    );
-    expect(unavailableReplyText(null)).toBe(
-      "goose reply text is unavailable (honkd did not include it).",
-    );
-    expect(unavailableReplyText("")).toBe(
-      "goose reply text is unavailable (honkd did not include it).",
-    );
+  it("returns explicit honkd read-back failure wording for end_turn or missing stopReason", () => {
+    const expected =
+      "Could not read goose's reply back from honkd (honkd omitted final_text, e.g. export timed out).";
+    expect(unavailableReplyText("end_turn")).toBe(expected);
+    expect(unavailableReplyText(undefined)).toBe(expected);
+    expect(unavailableReplyText(null)).toBe(expected);
+    expect(unavailableReplyText("")).toBe(expected);
   });
 
-  it("includes stopReason when not end_turn", () => {
+  it("includes stopReason when not end_turn and surfaces explicit reason when provided", () => {
     expect(unavailableReplyText("max_tokens")).toBe(
-      "goose reply text is unavailable (honkd did not include it; stopReason: max_tokens).",
+      "Could not read goose's reply back from honkd (honkd omitted final_text, e.g. export timed out; stopReason: max_tokens).",
+    );
+    expect(unavailableReplyText("end_turn", "export timed out after 30s")).toBe(
+      "Could not read goose's reply back from honkd (export timed out after 30s).",
+    );
+    expect(unavailableReplyText("max_tokens", "export timed out after 30s")).toBe(
+      "Could not read goose's reply back from honkd (export timed out after 30s; stopReason: max_tokens).",
+    );
+  });
+});
+
+describe("recoveredFromDbWarning", () => {
+  it("marks recovered replies visibly with reason when present", () => {
+    expect(recoveredFromDbWarning()).toBe(
+      "⚠️ Could not read reply back from honkd (honkd omitted final_text, e.g. export timed out); recovered from goose's local sessions.db:",
+    );
+    expect(recoveredFromDbWarning("export timed out")).toBe(
+      "⚠️ Could not read reply back from honkd (export timed out); recovered from goose's local sessions.db:",
     );
   });
 });
@@ -120,7 +132,7 @@ describe("renderHookTurn", () => {
     });
   });
 
-  it("renders end_turn with confirmed empty text vs omitted/null final_text", () => {
+  it("renders end_turn with confirmed empty text vs omitted/null final_text (Error) vs recoveredFromDb", () => {
     const resEmpty = renderHookTurn({
       stop_reason: "end_turn",
       final_text: "",
@@ -136,16 +148,46 @@ describe("renderHookTurn", () => {
       final_text: null,
     });
     expect(resNull).toEqual({
-      message: "goose reply text is unavailable (honkd did not include it).",
-      event: "Stop",
-      errorKind: undefined,
+      message:
+        "Could not read goose's reply back from honkd (honkd omitted final_text, e.g. export timed out).",
+      event: "Error",
+      errorKind: "honk-reply-unavailable",
     });
 
     const resOmitted = renderHookTurn({
       stop_reason: "end_turn",
+      final_text_error: "export timed out after 30s",
     });
     expect(resOmitted).toEqual({
-      message: "goose reply text is unavailable (honkd did not include it).",
+      message: "Could not read goose's reply back from honkd (export timed out after 30s).",
+      event: "Error",
+      errorKind: "honk-reply-unavailable",
+    });
+
+    const resRecovered = renderHookTurn(
+      {
+        stop_reason: "end_turn",
+        final_text: "Real answer from DB.",
+      },
+      { recoveredFromDb: true },
+    );
+    expect(resRecovered).toEqual({
+      message:
+        "⚠️ Could not read reply back from honkd (honkd omitted final_text, e.g. export timed out); recovered from goose's local sessions.db:\n\nReal answer from DB.",
+      event: "Stop",
+      errorKind: undefined,
+    });
+
+    const resRecoveredEmpty = renderHookTurn(
+      {
+        stop_reason: "end_turn",
+        final_text: "",
+      },
+      { recoveredFromDb: true },
+    );
+    expect(resRecoveredEmpty).toEqual({
+      message:
+        "⚠️ Could not read reply back from honkd (honkd omitted final_text, e.g. export timed out); recovered from goose's local sessions.db:\n\ngoose ended the turn without a reply.",
       event: "Stop",
       errorKind: undefined,
     });
@@ -302,7 +344,8 @@ describe("renderHookTurn", () => {
       final_text: null,
     });
     expect(resUnavailable).toEqual({
-      message: "goose reply text is unavailable (honkd did not include it; stopReason: max_tokens).",
+      message:
+        "Could not read goose's reply back from honkd (honkd omitted final_text, e.g. export timed out; stopReason: max_tokens).",
       event: "Error",
       errorKind: "goose-stop-max_tokens",
     });
