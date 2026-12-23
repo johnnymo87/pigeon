@@ -64,6 +64,36 @@ export function emptyReplyText(stopReason?: string | null): string {
     : "goose ended the turn without a reply.";
 }
 
+const DEFAULT_UNAVAILABLE_REASON = "honkd omitted final_text, e.g. export timed out";
+
+function formatUnavailableReason(reason?: string | null): string {
+  return typeof reason === "string" && reason.trim() !== ""
+    ? reason.trim()
+    : DEFAULT_UNAVAILABLE_REASON;
+}
+
+/**
+ * Standard wording when honkd omits final_text (e.g., side-connection export
+ * timed out or failed) so pigeon cannot read the reply back from honkd.
+ */
+export function unavailableReplyText(
+  stopReason?: string | null,
+  reason?: string | null,
+): string {
+  const why = formatUnavailableReason(reason);
+  return stopReason && stopReason !== "end_turn"
+    ? `Could not read goose's reply back from honkd (${why}; stopReason: ${stopReason}).`
+    : `Could not read goose's reply back from honkd (${why}).`;
+}
+
+/**
+ * Visible warning prefix when pigeon recovered a missing honkd reply from
+ * goose's local sessions.db so the underlying honkd failure is never hidden.
+ */
+export function recoveredFromDbWarning(reason?: string | null): string {
+  return `⚠️ Could not read reply back from honkd (${formatUnavailableReason(reason)}); recovered from goose's local sessions.db:`;
+}
+
 export interface HookTurnEndedEvent {
   v?: number;
   type?: string;
@@ -79,6 +109,7 @@ export interface HookTurnEndedEvent {
   cancel_reason?: string | null;
   final_text?: string | null;
   final_text_truncated?: boolean | null;
+  final_text_error?: string | null;
   error?: string | null;
   usage?: unknown;
   model?: string | null;
@@ -98,12 +129,21 @@ function formatCappedBody(text: string, truncated?: boolean | null): string {
     : capped.text;
 }
 
+export interface RenderHookTurnOptions extends FormatGooseUsageFooterOptions {
+  /**
+   * True when honkd omitted `final_text` and pigeon recovered the turn's text
+   * (or confirmed empty) from goose's local `sessions.db`. Prepends a visible
+   * warning so the honkd failure is never hidden.
+   */
+  recoveredFromDb?: boolean;
+}
+
 /**
  * Renders a honkd turn.ended event into a notification payload for pigeon's stop route.
  */
 export function renderHookTurn(
   ev: HookTurnEndedEvent,
-  options: FormatGooseUsageFooterOptions = {},
+  options: RenderHookTurnOptions = {},
 ): RenderedHookTurn {
   const isCancelled =
     ev.honk_reason === "cancelled" || (ev.stop_reason === "cancelled" && !ev.honk_reason);
@@ -116,6 +156,8 @@ export function renderHookTurn(
     typeof ev.cancel_reason === "string" && ev.cancel_reason.trim() !== ""
       ? ev.cancel_reason.trim()
       : undefined;
+  const missingReplyFromHonk =
+    !isCancelled && body === undefined && !detail && !errText && ev.final_text !== "";
 
   let message: string;
   if (isCancelled) {
@@ -131,8 +173,10 @@ export function renderHookTurn(
       message = errText ? `${detail}\n\n${errText}` : detail;
     } else if (errText) {
       message = errText;
-    } else {
+    } else if (ev.final_text === "") {
       message = emptyReplyText(ev.stop_reason);
+    } else {
+      message = unavailableReplyText(ev.stop_reason, ev.final_text_error);
     }
   } else {
     message = body;
@@ -142,6 +186,10 @@ export function renderHookTurn(
     if (errText) {
       message += `\n\n${errText}`;
     }
+  }
+
+  if (options.recoveredFromDb && !isCancelled && !detail && !errText) {
+    message = `${recoveredFromDbWarning(ev.final_text_error)}\n\n${message}`;
   }
 
   const parsedUsage = ev.usage !== undefined ? parseGooseUsage(ev.usage) : undefined;
@@ -180,6 +228,13 @@ export function renderHookTurn(
   }
 
   if (ev.honk_reason === "synthesized") {
+    if (missingReplyFromHonk) {
+      return {
+        message,
+        event: "Error",
+        errorKind: "honk-reply-unavailable",
+      };
+    }
     return {
       message,
       event: "Stop",
@@ -192,6 +247,14 @@ export function renderHookTurn(
       message,
       event: "Error",
       errorKind: `goose-stop-${ev.stop_reason}`,
+    };
+  }
+
+  if (missingReplyFromHonk) {
+    return {
+      message,
+      event: "Error",
+      errorKind: "honk-reply-unavailable",
     };
   }
 

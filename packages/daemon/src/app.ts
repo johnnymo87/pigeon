@@ -8,7 +8,13 @@ import {
   type DeliverOutcome,
   type GooseQueueSnapshot,
 } from "./goose/session-runner.js";
-import { renderHookTurn, capText, type HookTurnEndedEvent } from "./goose/render-turn.js";
+import {
+  renderHookTurn,
+  capText,
+  honkReasonDetail,
+  recoveredFromDbWarning,
+  type HookTurnEndedEvent,
+} from "./goose/render-turn.js";
 import { parseGooseUsage } from "./goose/usage-footer.js";
 import { isNotifyPolicy, NOTIFY_POLICIES, type NotifyPolicy } from "./storage/session-origin-repo";
 import { PLAIN_ALERT_TIMEOUT_MS, ChatSendError, type StopNotifier } from "./notification-service";
@@ -408,6 +414,14 @@ export interface AppOptions {
    * want to touch the host's goose sessions.db.
    */
   lookupGooseModel?: (backendSessionId: string) => string | undefined;
+  /**
+   * Optional read-only fallback lookup for a turn's assistant reply text in
+   * goose's `sessions.db` when honkd emits `turn.ended` without `final_text`
+   * (e.g., side-connection export timeout on a large session). Wired to
+   * `lookupGooseSessionTurnText` in index.ts; omitted in tests that do not want
+   * to touch the host's goose sessions.db.
+   */
+  lookupGooseTurnText?: (backendSessionId: string, promptText: string) => string | undefined;
   /**
    * Tap invoked on every validated `POST /goose/turn-event` BEFORE `getByBackendSessionId`,
    * `notify=false`, and `own_turn` filters so remote-launched sessions relay all turns back
@@ -2691,18 +2705,66 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           return Response.json({ error: "upstream_id is required" }, { status: 400 });
         }
 
+        // Recover missing final_text from goose's local sessions.db once (before
+        // both the remote-turn-relay tap and local turn.ended rendering) when
+        // honkd's side-connection export failed/timed out on a non-error,
+        // non-cancelled turn with no honk_reason detail. Always log a warning
+        // and mark recovered replies visibly so honkd failures are never hidden.
+        let recoveredFinalText: string | undefined;
+        let finalTextNote = "";
+        if (body.type === "turn.ended") {
+          const ev = body as HookTurnEndedEvent;
+          finalTextNote =
+            ev.final_text == null ? " finalText=missing" : ev.final_text === "" ? " finalText=empty" : "";
+          const isCancelled =
+            ev.honk_reason === "cancelled" || (ev.stop_reason === "cancelled" && !ev.honk_reason);
+          const hasError = typeof ev.error === "string" && ev.error !== "";
+          const hasDetail = honkReasonDetail(ev.stop_reason, ev.honk_reason) !== undefined;
+          if (ev.final_text == null && !isCancelled && !hasError && !hasDetail) {
+            let recoveryStatus: "recovered_db" | "recovered_empty_db" | "unrecovered" = "unrecovered";
+            if (typeof ev.prompt_text === "string" && ev.prompt_text !== "" && opts.lookupGooseTurnText) {
+              try {
+                const recovered = opts.lookupGooseTurnText(body.session_id, ev.prompt_text);
+                if (typeof recovered === "string") {
+                  recoveredFinalText = recovered;
+                  recoveryStatus = recovered === "" ? "recovered_empty_db" : "recovered_db";
+                  finalTextNote = ` finalText=${recoveryStatus}`;
+                }
+              } catch {
+                // Fail open: fall through to loud unavailableReplyText Error.
+              }
+            }
+            const reasonStr =
+              typeof ev.final_text_error === "string" && ev.final_text_error.trim() !== ""
+                ? ` reason=${ev.final_text_error.trim()}`
+                : "";
+            console.warn(
+              `[goose-turn-event] missing final_text from honkd gooseSessionId=${body.session_id} upstreamId=${body.upstream_id} stopReason=${ev.stop_reason ?? "none"} recovery=${recoveryStatus}${reasonStr}`,
+            );
+          }
+        }
+
         // Tap BEFORE session lookup / notify=false / own_turn filters so remote-launched
         // sessions relay every turn back to their launching machine even for own turns or
         // after a 7-day session-reaper cleanup.
         if (opts.onGooseTurnEvent) {
           try {
+            const ev = body as HookTurnEndedEvent;
+            const tapFinalText =
+              typeof body.final_text === "string"
+                ? body.final_text
+                : recoveredFinalText !== undefined
+                  ? recoveredFinalText === ""
+                    ? ""
+                    : `${recoveredFromDbWarning(ev.final_text_error)}\n\n${recoveredFinalText}`
+                  : null;
             opts.onGooseTurnEvent({
               type: body.type,
               session_id: body.session_id,
               upstream_id: body.upstream_id,
               at_ms: typeof body.at_ms === "number" ? body.at_ms : undefined,
               prompt_text: typeof body.prompt_text === "string" ? body.prompt_text : null,
-              final_text: typeof body.final_text === "string" ? body.final_text : null,
+              final_text: tapFinalText,
               stop_reason: typeof body.stop_reason === "string" ? body.stop_reason : null,
               honk_reason: typeof body.honk_reason === "string" ? body.honk_reason : null,
               error: typeof body.error === "string" ? body.error : null,
@@ -2812,9 +2874,13 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
               // Fail open.
             }
           }
-          const r = renderHookTurn(body as HookTurnEndedEvent, {
+          const ev = body as HookTurnEndedEvent;
+          const renderEv =
+            recoveredFinalText !== undefined ? { ...ev, final_text: recoveredFinalText } : ev;
+          const r = renderHookTurn(renderEv, {
             includeCost: !isCoordinator,
             model,
+            recoveredFromDb: recoveredFinalText !== undefined,
           });
           const res = await handleStopBody(
             {
@@ -2828,7 +2894,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           );
           const outcome = res.status === 202 || res.status === 200 ? "queued" : `error_${res.status}`;
           console.log(
-            `[goose-turn-event] type=${body.type} sessionId=${row.sessionId} upstream=${body.upstream_id} outcome=${outcome}`,
+            `[goose-turn-event] type=${body.type} sessionId=${row.sessionId} upstream=${body.upstream_id} outcome=${outcome}${finalTextNote}`,
           );
           return res;
         }
