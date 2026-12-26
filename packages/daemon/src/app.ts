@@ -2174,6 +2174,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         if (!registered.ok) {
           return Response.json({ error: registered.conflict }, { status: 409 });
         }
+        const effectiveLabel = storage.sessions.get(registered.sessionId)?.label ?? label;
 
         if (body.named_topic !== undefined) {
           // Bind a named topic to this goose-acp session (a stall-watch
@@ -2187,7 +2188,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           let workerRegOk = true;
           if (onSessionStart) {
             try {
-              const regResult = await onSessionStart(registered.sessionId, true, label);
+              const regResult = await onSessionStart(registered.sessionId, true, effectiveLabel);
               if (regResult && typeof regResult === "object" && "ok" in regResult && regResult.ok === false) {
                 workerRegOk = false;
               }
@@ -2210,7 +2211,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         }
 
         if (onSessionStart) {
-          await onSessionStart(registered.sessionId, true, label);
+          await onSessionStart(registered.sessionId, true, effectiveLabel);
         }
         return Response.json({
           ok: true,

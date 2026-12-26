@@ -18,7 +18,7 @@ function harness(over: Partial<GooseLaunchInput> = {}) {
   const storage = openStorageDb(":memory:");
   const replies: string[] = [];
   const prompted: Array<{ sessionId: string; text: string }> = [];
-  const started: Array<{ sessionId: string; notify: boolean }> = [];
+  const started: Array<{ sessionId: string; notify: boolean; label: string | null | undefined }> = [];
   const closed: string[] = [];
   let minted = 0;
 
@@ -44,7 +44,7 @@ function harness(over: Partial<GooseLaunchInput> = {}) {
         return { ok: true as const };
       },
     }),
-    onSessionStart: async (sessionId, notify) => { started.push({ sessionId, notify }); },
+    onSessionStart: async (sessionId, notify, label) => { started.push({ sessionId, notify, label }); },
     sendChatReply: async (_chat, text) => { replies.push(text); },
     mintPigeonId: () => "gse_fixed",
     mintTimeoutMs: 5_000,
@@ -62,6 +62,7 @@ describe("ingestGooseLaunchCommand", () => {
     const row = h.storage.sessions.get("gse_fixed");
     expect(row?.backendKind).toBe(GOOSE_BACKEND_KIND);
     expect(row?.backendSessionId).toBe("20260920_1");
+    expect(row?.label).toBe("20260920_1");
     expect(row?.cwd).toBe("/tmp/proj");
     // The prompt goes through the RUNNER, not the minting client: the runner is
     // what owns the turn, routes updates, and reports the stop.
@@ -79,7 +80,7 @@ describe("ingestGooseLaunchCommand", () => {
   it("announces the session so the worker can route to it", async () => {
     const h = harness();
     await ingestGooseLaunchCommand(h.input);
-    expect(h.started).toEqual([{ sessionId: "gse_fixed", notify: true }]);
+    expect(h.started).toEqual([{ sessionId: "gse_fixed", notify: true, label: "20260920_1" }]);
     h.storage.db.close();
   });
 

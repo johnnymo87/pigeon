@@ -124,7 +124,9 @@ export function registerGooseSession(
     {
       sessionId,
       cwd: input.cwd ?? null,
-      label: input.label ?? null,
+      // Preserve an existing label (e.g. set earlier by honk swarm-mcp) when a
+      // caller omits it, just as we preserve title below.
+      label: input.label ?? existing?.label ?? null,
       // The upsert writes every column it is given, and this caller never knows
       // the title, so re-registering would otherwise erase the name goose gave
       // the session.

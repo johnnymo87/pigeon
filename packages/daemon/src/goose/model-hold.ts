@@ -79,7 +79,7 @@ export function fleetPairChoice(model: string): "opus" | "neon" | null {
   if (raw.includes("/")) raw = raw.slice(raw.lastIndexOf("/") + 1);
   if (raw.includes("@")) raw = raw.slice(0, raw.indexOf("@"));
   raw = raw.toLowerCase();
-  if (raw === "claude-opus-5-5") return "opus";
+  if (raw === "claude-opus-5-6" || raw === "claude-opus-5-5") return "opus";
   if (raw === "gemini-4-neon") return "neon";
   return null;
 }

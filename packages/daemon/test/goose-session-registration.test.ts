@@ -276,4 +276,23 @@ describe("registerGooseSession title", () => {
 
     expect(storage.sessions.get("gse_fixed")?.title).toBe("Fix flaky login test");
   });
+
+  it("preserves an existing label when re-registering without one", () => {
+    storage = openStorageDb(":memory:");
+    registerGooseSession(
+      storage.sessions,
+      { machineId: null, backendSessionId: "20260920_1", endpoint: "ws://a/acp", label: "20260920_1" },
+      1_000,
+      () => "gse_fixed",
+    );
+
+    registerGooseSession(
+      storage.sessions,
+      { machineId: null, backendSessionId: "20260920_1", endpoint: "ws://b/acp" },
+      2_000,
+      () => "gse_ignored",
+    );
+
+    expect(storage.sessions.get("gse_fixed")?.label).toBe("20260920_1");
+  });
 });

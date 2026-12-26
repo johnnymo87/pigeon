@@ -285,7 +285,14 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   try {
     const registered = registerGooseSession(
       input.sessions,
-      { machineId, backendSessionId, endpoint: acpUrl, cwd: directory, authToken: input.acpToken ?? null },
+      {
+        machineId,
+        backendSessionId,
+        endpoint: acpUrl,
+        cwd: directory,
+        label: backendSessionId,
+        authToken: input.acpToken ?? null,
+      },
       now(),
       input.mintPigeonId,
     );
@@ -302,7 +309,7 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       // Announce BEFORE prompting: the worker routes the turn's stop
       // notification using this registration, so a turn that finished first
       // would have nowhere to report.
-      await input.onSessionStart?.(sessionId, true, null);
+      await input.onSessionStart?.(sessionId, true, backendSessionId);
 
       const outcome = await input.runnerFor(session).deliver(input.commandId, input.prompt);
       // A runner can decline without throwing. Unreachable for a runner this

@@ -49,7 +49,9 @@ describe("createModelHolder", () => {
 
 describe("fleetPairChoice", () => {
   it("mirrors modelswitch.normalize", () => {
+    expect(fleetPairChoice("claude-opus-5-6")).toBe("opus");
     expect(fleetPairChoice("claude-opus-5-5")).toBe("opus");
+    expect(fleetPairChoice("google-vertex-anthropic/claude-opus-5-6@default")).toBe("opus");
     expect(fleetPairChoice("google-vertex-anthropic/claude-opus-5-5@default")).toBe("opus");
     expect(fleetPairChoice("Gemini-4-Neon")).toBe("neon");
     expect(fleetPairChoice("claude-opus-5")).toBeNull();
