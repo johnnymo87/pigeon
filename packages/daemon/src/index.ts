@@ -614,8 +614,8 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
                   transportFactory: webSocketTransport(token),
                   log: (m, f) => console.log(`[goose-launch] ${m}`, f ?? ""),
                 }),
-              onSessionStart: async (sessionId) => {
-                if (poller) await poller.registerSession(sessionId);
+              onSessionStart: async (sessionId, _notify, label) => {
+                if (poller) await poller.registerSession(sessionId, label ?? undefined);
               },
               // /launch --backend goose --tag, or inheritance from the
               // launch's context session: applied to goose:<native id> after
