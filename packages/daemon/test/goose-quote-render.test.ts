@@ -603,4 +603,53 @@ describe("quoteBodyMarkdown", () => {
       "The trim found nothing new that needs you (/quote more full shows everything).",
     );
   });
+
+  it("renders pickLabel and emptyText for time pick (/quote since <time>)", () => {
+    expect(pickLabel({ kind: "time", from: "00:07" }, false)).toBe("since 00:07");
+    expect(pickLabel({ kind: "time", from: "12-27 00:07" }, true)).toBe("since 12-27 00:07 (full)");
+
+    const nothingSince: QuoteResult = {
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: "nothing_since",
+      model: null,
+    };
+    expect(emptyText(nothingSince, "since 00:07", { kind: "time", from: "00:07" })).toBe(
+      "No replies at or after 00:07.",
+    );
+
+    const nothingSinceWithNotice: QuoteResult = {
+      ...nothingSince,
+      notices: ["no replies at or after 00:07; latest reply was at 23:45"],
+    };
+    expect(emptyText(nothingSinceWithNotice, "since 00:07", { kind: "time", from: "00:07" })).toBe(
+      "ℹ️ no replies at or after 00:07; latest reply was at 23:45",
+    );
+
+    const nothingKept: QuoteResult = {
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: "nothing_kept",
+      model: "claude-opus-5-5",
+    };
+    expect(emptyText(nothingKept, "since 00:07", { kind: "time", from: "00:07" })).toBe(
+      "The trim found nothing that needs you (/quote since 00:07 full shows everything).",
+    );
+
+    const defaultEmpty: QuoteResult = {
+      summary: null,
+      replies: [],
+      notices: [],
+      warnings: [],
+      empty: null,
+      model: null,
+    };
+    expect(emptyText(defaultEmpty, "since 00:07", { kind: "time", from: "00:07" })).toBe(
+      "No replies at or after 00:07.",
+    );
+  });
 });

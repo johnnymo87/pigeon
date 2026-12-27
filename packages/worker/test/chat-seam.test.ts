@@ -9,7 +9,7 @@ import d1Schema from "../src/d1-schema.sql?raw";
 import { fakeTransport, results } from "./slack-harness";
 import { isSlackChatId, transportForChat, type ChatTransport } from "../src/chat";
 import { failureDetails, isPermanentTopicFailure } from "../src/chat/failures";
-import { parseChatCommand, SESSION_COMMAND_USAGE_TEXT, SESSION_REF_RE } from "../src/chat/commands";
+import { parseChatCommand, quotePickLabel, SESSION_COMMAND_USAGE_TEXT, SESSION_REF_RE } from "../src/chat/commands";
 import { resolveSessionRef } from "../src/chat/session-ref";
 import { deleteBySession, finalize, getBySession, markOpen, renameProvisional, reserve } from "../src/topics";
 import { resolveTopic } from "../src/topic-manager";
@@ -426,7 +426,241 @@ describe("parseChatCommand", () => {
     expect(parseChatCommand("/quote --")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quote more --")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quotex")).toBeNull();
-    expect(SESSION_COMMAND_USAGE_TEXT).toContain("/quote [<session-id>] [N|prev|more|full]");
+    expect(SESSION_COMMAND_USAGE_TEXT).toContain("/quote [<session-id>] [N|prev|more|since <time>|full] [<notes>]");
+  });
+
+  it("parses /quote since <time> forms, labels, escapes, and notes", () => {
+    expect(parseChatCommand("/quote since 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote since 7:05")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "07:05" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote since 12-27 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote since 1-5 7:05")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "01-05 07:05" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote full since 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote all since 12-27 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote since 00:07 full")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote since 12-27 00:07 all")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: true,
+    });
+    expect(parseChatCommand("/quote since 00:07 full of bugs")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      notes: "full of bugs",
+    });
+    expect(parseChatCommand("/quote since 00:07 full\ncheck logs")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: true,
+      notes: "check logs",
+    });
+    expect(parseChatCommand("/quote since 00:07 full -- check logs")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: true,
+      notes: "check logs",
+    });
+    expect(parseChatCommand("/quote gse_12345678 since 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      target: "gse_12345678",
+    });
+    expect(parseChatCommand("/quote gse_12345678 full since 12-27 00:07 -- ship it")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: true,
+      target: "gse_12345678",
+      notes: "ship it",
+    });
+    expect(parseChatCommand("/quote since 00:07 check logs")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      notes: "check logs",
+    });
+    expect(parseChatCommand("/quote since 12-27 00:07\n- note 1\n- note 2")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: false,
+      notes: "- note 1\n- note 2",
+    });
+    expect(parseChatCommand("/quote -- since 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since 00:07",
+    });
+    expect(parseChatCommand("/quote \u2014 since 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since 00:07",
+    });
+    expect(parseChatCommand("/quote since 00:07 -- notes")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      notes: "notes",
+    });
+    expect(parseChatCommand("/quote since 00:07 \u2014 notes")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      notes: "notes",
+    });
+    expect(quotePickLabel({ kind: "time", from: "00:07" }, false)).toBe("since 00:07");
+    expect(quotePickLabel({ kind: "time", from: "12-27 00:07" }, true)).toBe("since 12-27 00:07 (full)");
+  });
+
+  it("treats prose starting with 'since' as notes", () => {
+    expect(parseChatCommand("/quote since we talked")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since we talked",
+    });
+    expect(parseChatCommand("/quote since yesterday")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since yesterday",
+    });
+    expect(parseChatCommand("/quote since 3 tests failed")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since 3 tests failed",
+    });
+    expect(parseChatCommand("/quote since 1-2 hours ago")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since 1-2 hours ago",
+    });
+    expect(parseChatCommand("/quote full since we talked")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "full since we talked",
+    });
+    expect(parseChatCommand("/quote since auth.ts:88 changed the tests fail")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since auth.ts:88 changed the tests fail",
+    });
+    expect(parseChatCommand("/quote since http://localhost:4731 died check logs")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since http://localhost:4731 died check logs",
+    });
+    expect(parseChatCommand("/quote since #123 broke CI")).toEqual({
+      kind: "quote",
+      pick: { kind: "since" },
+      full: false,
+      notes: "since #123 broke CI",
+    });
+  });
+
+  it("handles header copy-paste (# MM-DD HH:MM), trailing punctuation, and capitalized Since", () => {
+    expect(parseChatCommand("/quote since # 12-27 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote since #12-27 00:07 check foo")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: false,
+      notes: "check foo",
+    });
+    expect(parseChatCommand("/quote since 00:07, check foo")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      notes: "check foo",
+    });
+    expect(parseChatCommand("/quote since 00:07: ship it")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+      notes: "ship it",
+    });
+    expect(parseChatCommand("/quote since 12-27, 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: false,
+    });
+    expect(parseChatCommand("/quote Since 00:07")).toEqual({
+      kind: "quote",
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+    });
+  });
+
+  it("returns usage error for mistyped /quote since times", () => {
+    const cases: Array<[string, string]> = [
+      ["/quote since", 'Expected a time after "since"'],
+      ["/quote since   ", 'Expected a time after "since"'],
+      ["/quote since\nnotes", 'Expected a time after "since"'],
+      ["/quote since 25:99", 'Invalid time "25:99"'],
+      ["/quote since 24:00", 'Invalid time "24:00"'],
+      ["/quote since 12:60", 'Invalid time "12:60"'],
+      ["/quote since 9:5", 'Invalid time "9:5"'],
+      ["/quote since 00:07:30", 'Invalid time "00:07:30"'],
+      ["/quote since 12:00pm", 'Invalid time "12:00pm"'],
+      ["/quote since 2026-12-27T00:07", 'Invalid time "2026-12-27T00:07"'],
+      ["/quote since :07", 'Invalid time ":07"'],
+      ["/quote since 12:", 'Invalid time "12:"'],
+      ["/quote since 13-40 00:07", 'Invalid date/time "13-40 00:07"'],
+      ["/quote since 12-27", 'Invalid time "12-27" — date needs a time'],
+      ["/quote since 12-27\n00:07", 'Invalid time "12-27" — date needs a time'],
+      ["/quote since 12-27 check logs", 'Invalid time "12-27" — date needs a time'],
+      ["/quote since 12-27 25:99", 'Invalid time "12-27 25:99"'],
+      ["/quote since 12-27 7am", 'Invalid time "12-27 7am"'],
+      ["/quote since 2026-12-27 00:07", 'Invalid time "2026-12-27"'],
+      ["/quote since 12/27 00:07", 'Invalid time "12/27"'],
+      ["/quote since 7am", 'Invalid time "7am"'],
+      ["/quote since 7 am", 'Invalid time "7 am"'],
+      ["/quote full since 25:99", 'Invalid time "25:99"'],
+    ];
+    for (const [input, expected] of cases) {
+      const res = parseChatCommand(input);
+      expect(res, input).toMatchObject({ kind: "usage", command: "quote" });
+      expect((res as { kind: "usage"; message?: string }).message, input).toContain(expected);
+    }
+    expect(parseChatCommand("/quote since 00:07 --")).toEqual({ kind: "usage", command: "quote" });
+    expect(parseChatCommand("/quote since 00:07 full --")).toEqual({ kind: "usage", command: "quote" });
   });
 
   it("parses /quote more variants with optional full, target, and notes", () => {
