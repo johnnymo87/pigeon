@@ -1867,6 +1867,47 @@ describe("slash commands: queueing and refusals", () => {
 
     expect(await commandsFor(box.machineId)).toEqual([]);
   });
+
+  it("/quote since <time> queues time pick, rejects mistyped times ephemerally, and passes prose through", async () => {
+    const box = await mkBox();
+    const ch = await seedSessionChannel(box);
+
+    const bad = await json(await sendCommand(box, "/quote", "since 25:99\nkeep my notes @channel", ch.channelId));
+    expect(bad.response_type).toBe("ephemeral");
+    expect(bad.text).toContain('Invalid time "25:99"');
+    expect(bad.text).toContain("Your text (copy before retrying):");
+    expect(bad.text).toContain("keep my notes @\u200dchannel");
+    expect(bad.text).not.toContain("Usage (the session id is optional");
+    expect(await commandsFor(box.machineId)).toEqual([]);
+
+    const t1 = await json(await sendCommand(box, "/quote", "since 00:07", ch.channelId));
+    expect(t1.response_type).toBe("ephemeral");
+    expect(t1.text).toContain("⏳ Quoting since 00:07 for inbound. The trim can take a minute or two; the quote will be posted here.");
+
+    const t2 = await json(await sendCommand(box, "/quote", "since 12-27 00:07", ch.channelId));
+    expect(t2.response_type).toBe("ephemeral");
+    expect(t2.text).toContain("⏳ Quoting since 12-27 00:07 for inbound. The trim can take a minute or two; the quote will be posted here.");
+
+    const prose = await json(await sendCommand(box, "/quote", "since we talked", ch.channelId));
+    expect(prose.response_type).toBe("ephemeral");
+    expect(prose.text).toContain("⏳ Quoting since your last message (with notes) for inbound.");
+
+    const rows = await commandsFor(box.machineId);
+    expect(rows).toHaveLength(3);
+    expect(JSON.parse(rows[0]!.metadata_json!)).toEqual({
+      pick: { kind: "time", from: "00:07" },
+      full: false,
+    });
+    expect(JSON.parse(rows[1]!.metadata_json!)).toEqual({
+      pick: { kind: "time", from: "12-27 00:07" },
+      full: false,
+    });
+    expect(JSON.parse(rows[2]!.metadata_json!)).toEqual({
+      pick: { kind: "since" },
+      full: false,
+      notes: "since we talked",
+    });
+  });
 });
 
 describe("/quote more & modal draft carry-forward", () => {

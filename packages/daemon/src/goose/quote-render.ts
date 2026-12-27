@@ -56,7 +56,7 @@ export function capSinglePassage(
 
 /**
  * Renders the pick label for /quote status:
- * "since your last message" | "since your previous message" | "last N" | "more" (+ " (full)").
+ * "since your last message" | "since your previous message" | "last N" | "more" | "since <from>" (+ " (full)").
  */
 export function pickLabel(pick: QuotePick, full: boolean): string {
   let label: string;
@@ -72,6 +72,9 @@ export function pickLabel(pick: QuotePick, full: boolean): string {
       break;
     case "after":
       label = "more";
+      break;
+    case "time":
+      label = `since ${pick.from}`;
       break;
   }
   return full ? `${label} (full)` : label;
@@ -228,7 +231,8 @@ export function emptyText(
   }
 
   const isAfter = pick?.kind === "after";
-  if (isAfter && result.empty === "nothing_since" && result.notices.length > 0) {
+  const isTime = pick?.kind === "time";
+  if ((isAfter || isTime) && result.empty === "nothing_since" && result.notices.length > 0) {
     return lines.join("\n");
   }
   let reason: string;
@@ -236,12 +240,16 @@ export function emptyText(
     case "nothing_since":
       reason = isAfter
         ? "No new replies since your last /quote."
-        : "Nothing has replied since your last message. Try /quote 3 or /quote prev.";
+        : pick?.kind === "time"
+          ? `No replies at or after ${pick.from}.`
+          : "Nothing has replied since your last message. Try /quote 3 or /quote prev.";
       break;
     case "nothing_kept":
       reason = isAfter
         ? "The trim found nothing new that needs you (/quote more full shows everything)."
-        : "The trim found nothing that needs you (/quote full shows everything).";
+        : pick?.kind === "time"
+          ? `The trim found nothing that needs you (/quote since ${pick.from} full shows everything).`
+          : "The trim found nothing that needs you (/quote full shows everything).";
       break;
     case "never_spoke":
       reason = "No messages from you found in this session. Try /quote 3.";
@@ -253,7 +261,11 @@ export function emptyText(
       reason = "No replies found in this session.";
       break;
     default:
-      reason = isAfter ? "No new replies since your last /quote." : "No replies to quote.";
+      reason = isAfter
+        ? "No new replies since your last /quote."
+        : pick?.kind === "time"
+          ? `No replies at or after ${pick.from}.`
+          : "No replies to quote.";
       break;
   }
   lines.push(reason);

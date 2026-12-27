@@ -68,6 +68,7 @@ function withPreservedNotes(text: string, notes: string | undefined): string {
 function formatPick(pick: QuotePick): string {
   if (pick.kind === "last") return `last:${pick.n}`;
   if (pick.kind === "after") return pick.inclusive ? "after:inclusive" : "after";
+  if (pick.kind === "time") return `time:${pick.from}`;
   return pick.kind;
 }
 
@@ -75,6 +76,12 @@ function isUnsupportedAfterError(pick: QuotePick, err: unknown): boolean {
   if (pick.kind !== "after") return false;
   if (!(err instanceof GooseProtocolError) || err.code !== -32602) return false;
   return /after|unknown variant|pick/i.test(err.message);
+}
+
+function isUnsupportedTimeError(pick: QuotePick, err: unknown): boolean {
+  if (pick.kind !== "time") return false;
+  if (!(err instanceof GooseProtocolError) || err.code !== -32602) return false;
+  return /unknown variant|expected one of/i.test(err.message);
 }
 
 function countNonEmptyLines(notes: string | undefined): number {
@@ -254,6 +261,17 @@ export function createQuoteHandler(
           msg,
           deps,
         );
+      } else if (isUnsupportedTimeError(pick, err)) {
+        await sendReply(
+          withPreservedNotes(
+            `honkd on ${deps.machineId} does not support /quote since <time> yet (needs honk-9qf.68).`,
+            notes,
+          ),
+          msg,
+          deps,
+        );
+      } else if (pick.kind === "time" && err instanceof GooseProtocolError && err.code === -32602) {
+        await sendReply(withPreservedNotes(errMsg, notes), msg, deps);
       } else {
         await sendReply(withPreservedNotes(`/quote failed: ${errMsg}`, notes), msg, deps);
       }
@@ -295,6 +313,7 @@ export function createQuoteHandler(
     const skippedCount = result.skippedSinceLastPrompt;
     const trimmed = result.summary !== null || result.empty === "nothing_kept";
     const skippedRangeHint =
+      pick.kind !== "time" &&
       Boolean(notes) &&
       !deploySkewFallback &&
       trimmed &&

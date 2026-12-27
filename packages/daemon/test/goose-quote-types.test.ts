@@ -414,3 +414,49 @@ describe("after pick & parentQuoteId validation", () => {
     ).toBe(false);
   });
 });
+
+describe("time pick validation", () => {
+  it("accepts valid time picks and rejects malformed ones", () => {
+    expect(isValidQuotePick({ kind: "time", from: "00:07" })).toBe(true);
+    expect(isValidQuotePick({ kind: "time", from: "12-27 00:07" })).toBe(true);
+    expect(isValidQuotePick({ kind: "time", from: "2026-12-27T00:07:00Z" })).toBe(true);
+    expect(isValidQuotePick({ kind: "time", from: "" })).toBe(false);
+    expect(isValidQuotePick({ kind: "time", from: "   " })).toBe(false);
+    expect(isValidQuotePick({ kind: "time", from: 123 })).toBe(false);
+    expect(isValidQuotePick({ kind: "time" })).toBe(false);
+  });
+
+  it("validates time pick in metadata", () => {
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "time", from: "00:07" },
+        full: false,
+      }),
+    ).toBe(true);
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "time", from: "12-27 00:07" },
+        full: true,
+        notes: "check this",
+      }),
+    ).toBe(true);
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "time", from: "" },
+        full: false,
+      }),
+    ).toBe(false);
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "time", from: "   " },
+        full: false,
+      }),
+    ).toBe(false);
+    expect(
+      isValidQuoteMetadata({
+        pick: { kind: "time" },
+        full: false,
+      }),
+    ).toBe(false);
+  });
+});

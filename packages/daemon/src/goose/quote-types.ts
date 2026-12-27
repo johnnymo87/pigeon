@@ -2,7 +2,8 @@ export type QuotePick =
   | { kind: "since" }
   | { kind: "prev" }
   | { kind: "last"; n: number }
-  | { kind: "after"; id: string; inclusive?: boolean };
+  | { kind: "after"; id: string; inclusive?: boolean }
+  | { kind: "time"; from: string };
 
 export interface QuoteRequest {
   sessionId: string;
@@ -81,6 +82,9 @@ export function isValidQuotePick(raw: unknown): raw is QuotePick {
     p.id.length > 0 &&
     (p.inclusive === undefined || typeof p.inclusive === "boolean")
   ) {
+    return true;
+  }
+  if (p.kind === "time" && typeof p.from === "string" && p.from.trim().length > 0) {
     return true;
   }
   return false;

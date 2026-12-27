@@ -1883,4 +1883,270 @@ describe("createQuoteHandler", () => {
       parentQuoteId: "cmd_prev_1",
     });
   });
+
+  it("passes time pick to client.quote, renders notice verbatim, and records lastReplyId/lastReplyInProgress", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const quoteSpy = vi.fn().mockResolvedValue({
+      summary: "# honk: trimmed",
+      replies: [
+        {
+          header: "# 12-27 00:07 (wake: mail) · ask",
+          passages: [["ship v3?"]],
+          inProgress: true,
+        },
+      ],
+      notices: ["no reply at 00:00; starting from 00:07"],
+      warnings: [],
+      empty: null,
+      model: "claude-opus-5-5",
+      lastReplyId: "msg_107",
+    } satisfies QuoteResult);
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: quoteSpy,
+        close: () => {},
+      }),
+      reply: async () => {},
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      now: () => 1000,
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_time_1",
+        metadata: {
+          pick: { kind: "time", from: "00:07" },
+          full: false,
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(quoteSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pick: { kind: "time", from: "00:07" },
+        full: false,
+      }),
+      expect.anything(),
+    );
+
+    expect(outbox).toHaveLength(2);
+    const bodyPayload = JSON.parse(outbox[0]!.payload);
+    expect(bodyPayload.messages[0].text).toContain("📋 /quote since 00:07 ·");
+    expect(bodyPayload.messages[0].text).toContain("ℹ️ no reply at 00:00; starting from 00:07");
+
+    const answerPayload = JSON.parse(outbox[1]!.payload);
+    expect(answerPayload.quote).toMatchObject({
+      v: 1,
+      sessionId: "ses_goose_1",
+      lastReplyId: "msg_107",
+      lastReplyInProgress: true,
+    });
+  });
+
+  it("suppresses skippedSinceLastPrompt hint for time pick even when skippedSinceLastPrompt > 0 and notes are unmatched", async () => {
+    const outbox: UpsertOutboxInput[] = [];
+    const logs: Array<{ msg: string; args: unknown[] }> = [];
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: vi.fn().mockResolvedValue(undefined),
+        quote: vi.fn().mockResolvedValue({
+          summary: "# trimmed",
+          replies: [{ header: "# H", passages: [["p1"]], prefills: [null], inProgress: false }],
+          notices: [],
+          warnings: [],
+          empty: null,
+          model: "claude-opus-5-5",
+          unmatchedNotes: ["unmatched note"],
+          skippedSinceLastPrompt: 5,
+        } satisfies QuoteResult),
+        close: vi.fn(),
+      }),
+      reply: vi.fn(),
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      log: (msg, ...args) => logs.push({ msg, args }),
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_time_skip",
+        metadata: {
+          pick: { kind: "time", from: "00:07" },
+          full: false,
+          notes: "unmatched note",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(outbox).toHaveLength(2);
+    const bodyText = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(bodyText).not.toContain("not searched");
+    expect(bodyText).not.toContain("earlier replies since your last message");
+    expect(logs.filter((l) => l.msg === "completed").at(-1)?.args[0]).toMatchObject({
+      skippedSinceLastPrompt: 5,
+      skippedRangeHint: false,
+    });
+  });
+
+  it("reports a plain message with preserved notes when older honkd rejects time pick (-32602 unknown variant)", async () => {
+    const replies: string[] = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: async () => {
+          throw new GooseProtocolError(
+            -32602,
+            "unknown variant `time`, expected one of `since`, `prev`, `last`, `after`",
+          );
+        },
+        close: () => {},
+      }),
+      reply: async (text) => {
+        replies.push(text);
+      },
+      upsertOutbox: () => {},
+      machineId: "cloudbox",
+      now: () => 1000,
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_time_old_honkd",
+        metadata: {
+          pick: { kind: "time", from: "00:07" },
+          full: false,
+          notes: "my note",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain(
+      "honkd on cloudbox does not support /quote since <time> yet (needs honk-9qf.68).",
+    );
+    expect(replies[0]).toContain("my note");
+  });
+
+  it("shows honkd's own -32602 invalid-time error verbatim with preserved notes without misclassifying as older honkd", async () => {
+    const replies: string[] = [];
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: async () => {
+          throw new GooseProtocolError(-32602, "invalid time `02-30 00:07` for pick");
+        },
+        close: () => {},
+      }),
+      reply: async (text) => {
+        replies.push(text);
+      },
+      upsertOutbox: () => {},
+      machineId: "cloudbox",
+      now: () => 1000,
+    });
+
+    await handler(
+      makeMessage({
+        commandId: "cmd_time_invalid",
+        metadata: {
+          pick: { kind: "time", from: "02-30 00:07" },
+          full: false,
+          notes: "keep this note",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toBe(
+      "invalid time `02-30 00:07` for pick\n\nYour notes (copy before retrying):\nkeep this note",
+    );
+    expect(replies[0]).not.toContain("does not support /quote since <time>");
+    expect(replies[0]).not.toContain("/quote failed:");
+  });
+
+  it("handles empty nothing_since on time pick with honkd's notice verbatim (with and without notes)", async () => {
+    const replies: string[] = [];
+    const outbox: UpsertOutboxInput[] = [];
+    let unmatchedNotes: string[] | undefined;
+
+    const handler = createQuoteHandler({
+      getSession: () => makeSession(),
+      createClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        quote: async () => ({
+          summary: null,
+          replies: [],
+          notices: ["no replies at or after 00:07; latest reply was at 23:45"],
+          warnings: [],
+          empty: "nothing_since",
+          model: null,
+          ...(unmatchedNotes ? { unmatchedNotes } : {}),
+        }),
+        close: () => {},
+      }),
+      reply: async (text) => {
+        replies.push(text);
+      },
+      upsertOutbox: (input) => outbox.push(input),
+      machineId: "cloudbox",
+      now: () => 1000,
+    });
+
+    // Without notes
+    await handler(
+      makeMessage({
+        commandId: "cmd_time_empty_no_notes",
+        metadata: {
+          pick: { kind: "time", from: "00:07" },
+          full: false,
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(replies).toEqual(["ℹ️ no replies at or after 00:07; latest reply was at 23:45"]);
+    expect(outbox).toHaveLength(0);
+
+    // With notes
+    unmatchedNotes = ["remember this"];
+    await handler(
+      makeMessage({
+        commandId: "cmd_time_empty_with_notes",
+        metadata: {
+          pick: { kind: "time", from: "00:07" },
+          full: false,
+          notes: "remember this",
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(outbox).toHaveLength(2);
+    const bodyText = JSON.parse(outbox[0]!.payload).messages[0].text as string;
+    expect(bodyText).toContain("ℹ️ no replies at or after 00:07; latest reply was at 23:45");
+    expect(bodyText).not.toContain("Nothing has replied since your last message");
+    expect(bodyText).toContain("- remember this");
+    const answerPayload = JSON.parse(outbox[1]!.payload);
+    expect(answerPayload.quote).toMatchObject({
+      v: 1,
+      sessionId: "ses_goose_1",
+      passages: [],
+      unmatchedNotes: ["remember this"],
+    });
+  });
 });

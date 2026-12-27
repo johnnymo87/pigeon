@@ -656,7 +656,19 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
     (await queueCommand(db, { ...opts, chatId: chat, messageThreadId: handle })) !== null;
   const queueFull = (who: string) => commandReply(`Queue full for ${who} (${MAX_QUEUE_PER_MACHINE} commands pending).`, false);
 
-  if (parsed.kind === "usage") return commandReply(SESSION_COMMAND_USAGE_TEXT, false);
+  const defuseBroadcasts = (text: string): string =>
+    text
+      .replace(/<!(?=\s*(?:channel|here|everyone|subteam))/gi, "<\u200d!")
+      .replace(/(?<![A-Za-z0-9_.])@(?=(?:channel|here|everyone)(?![A-Za-z0-9_]))/gi, "@\u200d");
+
+  if (parsed.kind === "usage") {
+    const base = parsed.message ?? SESSION_COMMAND_USAGE_TEXT;
+    const text =
+      parsed.command === "quote" && parsed.message && rawText.trim().length > 0
+        ? `${base}\n\nYour text (copy before retrying):\n${defuseBroadcasts(rawText.trim())}`
+        : base;
+    return commandReply(text, false);
+  }
 
   if (parsed.kind === "launch") {
     const launch = parsed.launch;
@@ -792,10 +804,7 @@ async function handleCommand(db: D1Database, env: Env, ws: SlackWorkspace, raw: 
     }
     const withNotes = (msg: string): string => {
       if (!parsed.notes) return msg;
-      const defused = parsed.notes
-        .replace(/<!(?=\s*(?:channel|here|everyone|subteam))/gi, "<\u200d!")
-        .replace(/(?<![A-Za-z0-9_.])@(?=(?:channel|here|everyone)(?![A-Za-z0-9_]))/gi, "@\u200d");
-      return `${msg}\n\nYour notes (copy before retrying):\n${defused}`;
+      return `${msg}\n\nYour notes (copy before retrying):\n${defuseBroadcasts(parsed.notes)}`;
     };
 
     if (typeof resolved === "string") return commandReply(withNotes(resolved), false);

@@ -28,7 +28,8 @@ export type QuotePick =
   | { kind: "since" }
   | { kind: "prev" }
   | { kind: "last"; n: number }
-  | { kind: "more" };
+  | { kind: "more" }
+  | { kind: "time"; from: string };
 
 export function quotePickLabel(pick: QuotePick, full: boolean): string {
   let text: string;
@@ -44,6 +45,9 @@ export function quotePickLabel(pick: QuotePick, full: boolean): string {
       break;
     case "more":
       text = "more since last /quote";
+      break;
+    case "time":
+      text = `since ${pick.from}`;
       break;
   }
   return full ? `${text} (full)` : text;
@@ -67,7 +71,7 @@ export type ChatCommand =
    * rule /launch and /tag carry, and the one that matters once `<session-id>` arguments are
    * invited, because a near-miss would otherwise be injected into the session as a prompt.
    */
-  | { kind: "usage"; command: string };
+  | { kind: "usage"; command: string; message?: string };
 
 export const SESSION_COMMAND_USAGE_TEXT = [
   "Usage (the session id is optional: a full ses_/gse_ id or at least 8 characters of one;",
@@ -77,7 +81,7 @@ export const SESSION_COMMAND_USAGE_TEXT = [
   "/compact [<session-id>]",
   "/mcp [<session-id>] list | enable <server> | disable <server>",
   "/model [<session-id>] [<provider/model>]",
-  "/quote [<session-id>] [N|prev|more|full] [<notes>]",
+  "/quote [<session-id>] [N|prev|more|since <time>|full] [<notes>]",
 ].join("\n");
 
 /** Command names whose malformed forms answer with usage (`/killall` is not one of them). */
@@ -123,6 +127,153 @@ function consumeQuoteSeparator(s: string): { notes: string } | "bare" | null {
   if (!m) return null;
   const after = s.slice(m[0].length).trim();
   return after.length > 0 ? { notes: after } : "bare";
+}
+
+function consumeTrailingFull(rest: string): string | null {
+  const trailing = peekFirstLineToken(rest);
+  if (!trailing || (trailing.token !== "full" && trailing.token !== "all")) return null;
+  const after = trailing.afterToken.replace(/^[ \t]+/, "");
+  if (
+    after.length === 0 ||
+    after.startsWith("\n") ||
+    after.startsWith("\r") ||
+    QUOTE_SEP_RE.test(after)
+  ) {
+    return after;
+  }
+  return null;
+}
+
+type SinceTimeParse =
+  | { kind: "time"; from: string; rest: string }
+  | { kind: "error"; message: string }
+  | { kind: "prose" };
+
+function stripTrailingTimePunct(token: string): string {
+  return token.replace(/[,;:.?!]+$/, "");
+}
+
+function parseValidHHMM(token: string): string | null {
+  const m = token.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return `${m[1]!.padStart(2, "0")}:${m[2]!}`;
+}
+
+function looksLikeMistypedTime(raw: string, clean: string): boolean {
+  return (
+    /^\d+:/.test(raw) ||
+    /^:\d+/.test(raw) ||
+    /^\d{4}-\d{1,2}-\d{1,2}[T ]\d/.test(raw) ||
+    /^\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,4})?$/.test(clean) ||
+    /^\d{1,2}(?:am|pm)$/i.test(clean)
+  );
+}
+
+function parseSinceTime(afterSince: string): SinceTimeParse {
+  let afterHoriz = afterSince.replace(/^[ \t]+/, "");
+  if (afterHoriz.length === 0 || afterHoriz.startsWith("\n") || afterHoriz.startsWith("\r")) {
+    return {
+      kind: "error",
+      message:
+        'Expected a time after "since" (HH:MM or MM-DD HH:MM, e.g. /quote since 00:07 or /quote since 12-27 00:07). Use -- before notes starting with "since".',
+    };
+  }
+
+  // Allow pasting a quote header prefix (`# 12-27 00:07` or `#12-27 00:07`).
+  let hadHash = false;
+  if (afterHoriz.startsWith("#")) {
+    hadHash = true;
+    afterHoriz = afterHoriz.slice(1).replace(/^[ \t]+/, "");
+    if (afterHoriz.length === 0 || afterHoriz.startsWith("\n") || afterHoriz.startsWith("\r")) {
+      return { kind: "prose" };
+    }
+  }
+
+  const tok1 = peekFirstLineToken(afterHoriz);
+  if (!tok1) {
+    return hadHash
+      ? { kind: "prose" }
+      : {
+          kind: "error",
+          message:
+            'Expected a time after "since" (HH:MM or MM-DD HH:MM, e.g. /quote since 00:07 or /quote since 12-27 00:07). Use -- before notes starting with "since".',
+        };
+  }
+
+  const clean1 = stripTrailingTimePunct(tok1.token);
+
+  const hhmm = parseValidHHMM(clean1);
+  if (hhmm !== null) {
+    return { kind: "time", from: hhmm, rest: tok1.afterToken };
+  }
+
+  const md = clean1.match(/^(\d{1,2})-(\d{1,2})$/);
+  if (md) {
+    const afterTok1Horiz = tok1.afterToken.replace(/^[ \t]+/, "");
+    const tok2 =
+      afterTok1Horiz.length > 0 && !afterTok1Horiz.startsWith("\n") && !afterTok1Horiz.startsWith("\r")
+        ? peekFirstLineToken(afterTok1Horiz)
+        : null;
+    if (tok2) {
+      const clean2 = stripTrailingTimePunct(tok2.token);
+      const hhmm2 = parseValidHHMM(clean2);
+      if (hhmm2 !== null) {
+        const month = Number(md[1]);
+        const day = Number(md[2]);
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+          return {
+            kind: "time",
+            from: `${md[1]!.padStart(2, "0")}-${md[2]!.padStart(2, "0")} ${hhmm2}`,
+            rest: tok2.afterToken,
+          };
+        }
+        return {
+          kind: "error",
+          message: `Invalid date/time "${clean1} ${clean2}" — use HH:MM or MM-DD HH:MM (e.g. /quote since 00:07 or /quote since 12-27 00:07). Use -- before notes starting with "since".`,
+        };
+      }
+      if (/^\d+:/.test(tok2.token) || /^:\d+/.test(tok2.token) || /^\d{1,2}(?:am|pm)$/i.test(clean2)) {
+        return {
+          kind: "error",
+          message: `Invalid time "${tok1.token} ${tok2.token}" — use HH:MM or MM-DD HH:MM (e.g. /quote since 00:07 or /quote since 12-27 00:07). Use -- before notes starting with "since".`,
+        };
+      }
+    }
+    if (/^\d{2}-\d{2}$/.test(clean1)) {
+      return {
+        kind: "error",
+        message: `Invalid time "${clean1}" — date needs a time in MM-DD HH:MM format (e.g. /quote since 12-27 00:07). Use -- before notes starting with "since".`,
+      };
+    }
+    return { kind: "prose" };
+  }
+
+  // Catch `since 7 am` / `since 12 pm`
+  if (/^\d{1,2}$/.test(clean1)) {
+    const afterTok1Horiz = tok1.afterToken.replace(/^[ \t]+/, "");
+    const tok2 =
+      afterTok1Horiz.length > 0 && !afterTok1Horiz.startsWith("\n") && !afterTok1Horiz.startsWith("\r")
+        ? peekFirstLineToken(afterTok1Horiz)
+        : null;
+    if (tok2 && /^(?:am|pm)$/i.test(stripTrailingTimePunct(tok2.token))) {
+      return {
+        kind: "error",
+        message: `Invalid time "${tok1.token} ${tok2.token}" — use 24-hour HH:MM or MM-DD HH:MM (e.g. /quote since 00:07 or /quote since 12-27 00:07). Use -- before notes starting with "since".`,
+      };
+    }
+  }
+
+  if (looksLikeMistypedTime(tok1.token, clean1)) {
+    return {
+      kind: "error",
+      message: `Invalid time "${tok1.token}" — use HH:MM or MM-DD HH:MM (e.g. /quote since 00:07 or /quote since 12-27 00:07). Use -- before notes starting with "since".`,
+    };
+  }
+
+  return { kind: "prose" };
 }
 
 function parseQuoteCommand(text: string): ChatCommand | null {
@@ -173,7 +324,7 @@ function parseQuoteCommand(text: string): ChatCommand | null {
   if (sep1 === "bare") return null;
   if (sep1 !== null) return finish(sep1.notes);
 
-  // 2. Optional `full` / `all` (only consumed when followed by end, newline, `--`/`—`, `prev`, `more`, or integer)
+  // 2. Optional `full` / `all` (only consumed when followed by end, newline, `--`/`—`, `prev`, `more`, `since` + non-prose, or integer)
   const tokFull = peekFirstLineToken(rest);
   if (tokFull && (tokFull.token === "full" || tokFull.token === "all")) {
     const afterHoriz = tokFull.afterToken.replace(/^[ \t]+/, "");
@@ -186,6 +337,7 @@ function parseQuoteCommand(text: string): ChatCommand | null {
       (nextTok !== null &&
         (nextTok.token === "prev" ||
           nextTok.token === "more" ||
+          (nextTok.token.toLowerCase() === "since" && parseSinceTime(nextTok.afterToken).kind !== "prose") ||
           isValidQuoteN(nextTok.token) !== null ||
           (/^-?\d+$/.test(nextTok.token) && nextTok.afterToken.trim() === "")));
     if (shouldConsumeFull) {
@@ -202,7 +354,7 @@ function parseQuoteCommand(text: string): ChatCommand | null {
   if (sep2 === "bare") return null;
   if (sep2 !== null) return finish(sep2.notes);
 
-  // 3. Optional `prev`, `more`, or `N` (1..1000)
+  // 3. Optional `prev`, `more`, `since <time>`, or `N` (1..1000)
   const tokPick = peekFirstLineToken(rest);
   if (tokPick) {
     if (tokPick.token === "prev") {
@@ -213,15 +365,23 @@ function parseQuoteCommand(text: string): ChatCommand | null {
       rest = tokPick.afterToken.replace(/^[ \t]+/, "");
       // Also accept `/quote more full` / `/quote more all` (matching honk chat `:quote more full`).
       if (!full) {
-        const trailingFull = peekFirstLineToken(rest);
-        if (trailingFull && (trailingFull.token === "full" || trailingFull.token === "all")) {
-          const afterTrailing = trailingFull.afterToken.replace(/^[ \t]+/, "");
-          if (
-            afterTrailing.length === 0 ||
-            afterTrailing.startsWith("\n") ||
-            afterTrailing.startsWith("\r") ||
-            QUOTE_SEP_RE.test(afterTrailing)
-          ) {
+        const afterTrailing = consumeTrailingFull(rest);
+        if (afterTrailing !== null) {
+          full = true;
+          rest = afterTrailing;
+        }
+      }
+    } else if (tokPick.token.toLowerCase() === "since") {
+      const parsedSince = parseSinceTime(tokPick.afterToken);
+      if (parsedSince.kind === "error") {
+        return { kind: "usage", command: "quote", message: parsedSince.message };
+      }
+      if (parsedSince.kind === "time") {
+        pick = { kind: "time", from: parsedSince.from };
+        rest = parsedSince.rest.replace(/^[ \t]+/, "");
+        if (!full) {
+          const afterTrailing = consumeTrailingFull(rest);
+          if (afterTrailing !== null) {
             full = true;
             rest = afterTrailing;
           }
