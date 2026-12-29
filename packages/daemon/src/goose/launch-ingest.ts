@@ -1,9 +1,18 @@
 import { ChatMessageBuilder, type ChatEntity } from "../chat-message.js";
-import { expandShorthand, resolveHome, tagLaunchedSession } from "../worker/launch-ingest.js";
+import {
+  applyResolvedInheritedTag,
+  expandShorthand,
+  resolveHome,
+  resolveInheritedTag,
+  tagLaunchedSession,
+  type ResolvedInheritedTag,
+} from "../worker/launch-ingest.js";
+import { isValidTag } from "../worker/tag-ingest.js";
 import type { OcTagsRunner } from "../worker/oc-tags.js";
 import type { EnsureTopicResult } from "../worker/poller.js";
 import { registerGooseSession, type GooseSessionStore } from "./register-session.js";
 import { classifyReachability, type Reachability } from "./preflight.js";
+import type { DefaultModelResolver } from "./default-model-hook.js";
 import type { SessionRecord } from "../storage/types.js";
 
 /**
@@ -51,10 +60,13 @@ export interface GooseLaunchRunner {
 
 /** The subset of GooseAcpClient this path needs, narrowed so tests can fake it. */
 export interface GooseMintClient {
+  readonly isHonk?: boolean;
   connect(): Promise<void>;
   newSession(cwd: string): Promise<string>;
-  /** Needed only for `/launch --model`; see GooseAcpClient.setModel. */
+  /** Needed for `/launch --model` and default-model hook; see GooseAcpClient.setModel. */
   setModel?(sessionId: string, model: string): Promise<void>;
+  /** Read-only model check via `_honk/model/list` so confirmation reports the actual model. */
+  listModels?(sessionId: string, opts?: { allProviders?: boolean }): Promise<{ current: string | null }>;
   close(): void;
 }
 
@@ -138,6 +150,15 @@ export interface GooseLaunchInput {
   model?: string;
   /** Pins an explicit `model` against the fleet model switch. Absent: no pin. */
   holdModel?: GooseModelHolder | null;
+  /**
+   * Host default-model hook (`$HONK_DEFAULT_MODEL_CMD` or
+   * `~/.config/honk/default-model-cmd`), consulted when `--model` is omitted.
+   * Sessions launched via the hook are NOT pinned so they follow the fleet
+   * Opus/Neon switch and Neon cap.
+   */
+  resolveDefaultModel?: DefaultModelResolver;
+  /** Read-only fallback to read the session's model from goose sessions.db. */
+  lookupGooseModel?: (backendSessionId: string) => string | undefined;
   /** Injected for tests. */
   reachability?: typeof classifyReachability;
   mintPigeonId?: () => string;
@@ -205,6 +226,49 @@ function refusalFor(reach: Reachability, endpoint: string): string | null {
   }
 }
 
+function isMethodNotFound(err: unknown): boolean {
+  return Boolean(err && typeof err === "object" && (err as { code?: unknown }).code === -32601);
+}
+
+/**
+ * Reads back the session's active model so the confirmation reports what the
+ * session actually got rather than assuming `setModel` or the server default.
+ * Prefers honkd's `_honk/model/list` (read-only) and falls back to the
+ * read-only `sessions.db` lookup for bare goose or older honkd. Never throws.
+ */
+async function readActualModel(
+  client: GooseMintClient,
+  backendSessionId: string,
+  timeoutMs: number,
+  lookupGooseModel: ((backendSessionId: string) => string | undefined) | undefined,
+  commandId: string,
+): Promise<string | undefined> {
+  if (client.listModels && client.isHonk !== false) {
+    try {
+      const list = await withDeadline(
+        client.listModels(backendSessionId, { allProviders: false }),
+        timeoutMs,
+        "read model",
+      );
+      const current = typeof list?.current === "string" ? list.current.trim() : "";
+      if (current) return current;
+    } catch (err) {
+      if (!isMethodNotFound(err)) {
+        console.warn(`[goose-launch] commandId=${commandId} could not read back model for ${backendSessionId}:`, err);
+      }
+    }
+  }
+  if (lookupGooseModel) {
+    try {
+      const fromDb = lookupGooseModel(backendSessionId)?.trim();
+      if (fromDb) return fromDb;
+    } catch (err) {
+      console.warn(`[goose-launch] commandId=${commandId} lookupGooseModel failed for ${backendSessionId}:`, err);
+    }
+  }
+  return undefined;
+}
+
 export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise<void> {
   const { chatId, machineId, acpUrl, sendChatReply } = input;
   const directory = resolveHome(expandShorthand(input.directory));
@@ -231,6 +295,43 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
         "goose takes a bare model id such as gemini-4-neon or claude-opus-5-5.",
     );
     return;
+  }
+
+  // When `--model` is omitted and the host has a default-model hook
+  // (`$HONK_DEFAULT_MODEL_CMD` or `~/.config/honk/default-model-cmd`), run it
+  // BEFORE `session/new` with the session's lowercased tag (matching
+  // `honk launch`'s contract). If the tag is inherited, resolve it once here
+  // and reuse that resolution when tagging after the prompt so `oc-tags which`
+  // never runs twice.
+  let hookModel: string | undefined;
+  let modelWarning: string | undefined;
+  let preResolvedInherit: ResolvedInheritedTag | undefined;
+  if (input.model === undefined && input.resolveDefaultModel?.hasHook()) {
+    let hookTag: string | undefined;
+    if (input.tag !== undefined) {
+      if (isValidTag(input.tag)) hookTag = input.tag.toLowerCase();
+    } else if (input.inheritFromSessionId !== undefined) {
+      preResolvedInherit = await resolveInheritedTag(
+        {
+          commandId: input.commandId,
+          inheritFromSessionId: input.inheritFromSessionId,
+          sessions: input.sessions,
+          runOcTags: input.runOcTags ?? null,
+          ...(input.runOcTagsWhich !== undefined ? { runOcTagsWhich: input.runOcTagsWhich } : {}),
+        },
+        machineLabel,
+      );
+      if (preResolvedInherit.kind === "resolved") {
+        hookTag = preResolvedInherit.tag.toLowerCase();
+      }
+    }
+    const outcome = await input.resolveDefaultModel.resolve(hookTag);
+    if (outcome.kind === "ok") {
+      hookModel = outcome.model;
+    } else if (outcome.kind === "failed") {
+      console.warn(`[goose-launch] commandId=${input.commandId} default-model hook failed: ${outcome.reason}`);
+      modelWarning = `Default-model hook failed (${outcome.reason}); launched on goose's default.`;
+    }
   }
 
   const timeoutMs = input.mintTimeoutMs ?? MINT_TIMEOUT_MS;
@@ -264,12 +365,13 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   }
   // The session exists from here on. Everything below reports; nothing throws.
 
-  // An explicit model goes on BEFORE anything can prompt the session, on the
-  // client that minted it. A refusal (or a serve too old to switch) stops the
-  // launch here rather than running the first turn on the default model while
-  // the human believes it ran on the one they named. The goose session is left
-  // inert, exactly like the extension-refusal orphan above, and is named.
+  let actualModel: string | undefined;
   if (input.model !== undefined) {
+    // An explicit model goes on BEFORE anything can prompt the session, on the
+    // client that minted it. A refusal (or a serve too old to switch) stops the
+    // launch here rather than running the first turn on the default model while
+    // the human believes it ran on the one they named. The goose session is left
+    // inert, exactly like the extension-refusal orphan above, and is named.
     let modelError: string | undefined;
     if (!client.setModel) {
       modelError = "this daemon's goose client cannot switch models";
@@ -278,6 +380,12 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
         await withDeadline(client.setModel(backendSessionId, input.model), timeoutMs, "set model");
       } catch (err) {
         modelError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (modelError === undefined) {
+      actualModel = await readActualModel(client, backendSessionId, timeoutMs, input.lookupGooseModel, input.commandId);
+      if (actualModel !== undefined && actualModel !== input.model) {
+        modelError = `session is on ${actualModel}, not ${input.model}`;
       }
     }
     if (modelError !== undefined) {
@@ -289,6 +397,35 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
           `Nothing was prompted (goose id ${backendSessionId} is left unused). Check the id against /model in honk chat, or launch without --model.`,
       );
       return;
+    }
+  } else {
+    // Hook-resolved default model: set before the first prompt, never pinned.
+    // Any failure here warns plainly and proceeds on goose's default rather
+    // than blocking the launch.
+    if (hookModel !== undefined) {
+      let hookSetError: string | undefined;
+      if (!client.setModel) {
+        hookSetError = "this daemon's goose client cannot switch models";
+      } else {
+        try {
+          await withDeadline(client.setModel(backendSessionId, hookModel), timeoutMs, "set model");
+        } catch (err) {
+          hookSetError = err instanceof Error ? err.message : String(err);
+        }
+      }
+      if (hookSetError !== undefined) {
+        console.warn(`[goose-launch] commandId=${input.commandId} could not set default model ${hookModel} on ${backendSessionId}: ${hookSetError}`);
+        modelWarning = `Could not set default model ${hookModel} (${hookSetError}); launched on goose's default.`;
+      }
+    }
+    actualModel = await readActualModel(client, backendSessionId, timeoutMs, input.lookupGooseModel, input.commandId);
+    if (hookModel !== undefined && modelWarning === undefined) {
+      if (actualModel !== undefined && actualModel !== hookModel) {
+        console.warn(`[goose-launch] commandId=${input.commandId} default-model hook requested ${hookModel} but session ${backendSessionId} is on ${actualModel}`);
+        modelWarning = `Default-model hook requested ${hookModel}, but session is on ${actualModel}.`;
+      } else if (actualModel === undefined) {
+        modelWarning = `Default-model hook requested ${hookModel}, but could not read back the session's active model.`;
+      }
     }
   }
   try { client.close(); } catch { /* as above */ }
@@ -427,21 +564,29 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   let tagLine: string | null = null;
   if (sessionId !== undefined && (input.tag !== undefined || input.inheritFromSessionId !== undefined)) {
     const pigeonId = sessionId;
-    tagLine = await tagLaunchedSession(
-      {
-        commandId: input.commandId,
-        ...(input.tag !== undefined ? { tag: input.tag } : {}),
-        ...(input.inheritFromSessionId !== undefined ? { inheritFromSessionId: input.inheritFromSessionId } : {}),
-        sessions: input.sessions,
-        runOcTags: input.runOcTags ?? null,
-        ...(input.runOcTagsWhich !== undefined ? { runOcTagsWhich: input.runOcTagsWhich } : {}),
-        onTagged: () => input.onTagged?.(pigeonId),
-      },
-      // registerGooseSession stored this as backend_session_id; it is goose's
-      // own id and the key goose spend is ledgered under.
-      `goose:${backendSessionId}`,
-      machineLabel,
-    );
+    const tagInput = {
+      commandId: input.commandId,
+      ...(input.tag !== undefined ? { tag: input.tag } : {}),
+      ...(input.inheritFromSessionId !== undefined ? { inheritFromSessionId: input.inheritFromSessionId } : {}),
+      sessions: input.sessions,
+      runOcTags: input.runOcTags ?? null,
+      ...(input.runOcTagsWhich !== undefined ? { runOcTagsWhich: input.runOcTagsWhich } : {}),
+      onTagged: () => input.onTagged?.(pigeonId),
+    };
+    if (preResolvedInherit !== undefined) {
+      tagLine = await applyResolvedInheritedTag(preResolvedInherit, tagInput, `goose:${backendSessionId}`, machineLabel);
+      if (tagLine) {
+        console.log(`[launch-ingest] tag commandId=${input.commandId} session=goose:${backendSessionId} inherit=${input.inheritFromSessionId}: ${tagLine}`);
+      }
+    } else {
+      tagLine = await tagLaunchedSession(
+        tagInput,
+        // registerGooseSession stored this as backend_session_id; it is goose's
+        // own id and the key goose spend is ledgered under.
+        `goose:${backendSessionId}`,
+        machineLabel,
+      );
+    }
   }
 
   // Sending is OUTSIDE the try on purpose. Inside, a send that threw would be
@@ -454,11 +599,15 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       // human must be able to reach it rather than be told the launch "failed"
       // and leave it orphaned.
       const idPart = sessionId ? ` (session ${sessionId}, goose id ${backendSessionId})` : ` (goose id ${backendSessionId})`;
-      const tagPart = (tagLine ? `\n\u{1F3F7} ${tagLine}` : "") + (holdLine ? `\n${holdLine}` : "");
-      await sendChatReply(chatId, `The goose session was created${machineLabel}${idPart}, but ${failure}${tagPart}`);
+      const extraPart =
+        (tagLine ? `\n\u{1F3F7} ${tagLine}` : "") +
+        (holdLine ? `\n${holdLine}` : "") +
+        (modelWarning ? `\n\u26A0\uFE0F ${modelWarning}` : "");
+      await sendChatReply(chatId, `The goose session was created${machineLabel}${idPart}, but ${failure}${extraPart}`);
       return;
     }
 
+    const reportedModel = actualModel ?? input.model;
     const builder = new ChatMessageBuilder()
       .append(`goose session started${machineLabel}:\n\u{1F194} `)
       .appendCode(sessionId!)
@@ -468,10 +617,11 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       // pigeon's id means nothing outside pigeon.
       .append("\n\u{1FABF} goose id ")
       .appendCode(backendSessionId);
-    if (input.model !== undefined) {
-      builder.append("\n\u{1F916} model ").appendCode(input.model);
+    if (reportedModel !== undefined) {
+      builder.append("\n\u{1F916} model ").appendCode(reportedModel);
       if (holdLine) builder.append(` (${holdLine})`);
     }
+    if (modelWarning) builder.append(`\n\u26A0\uFE0F ${modelWarning}`);
     if (tagLine) builder.append(`\n\u{1F3F7} ${tagLine}`);
     if (channelWarning) builder.append(`\n\u26A0\uFE0F ${channelWarning}`);
     const closingLine = channelReady
