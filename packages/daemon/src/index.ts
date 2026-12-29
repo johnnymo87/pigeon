@@ -255,6 +255,10 @@ async function handleControlCommand(
       new GooseAcpClient({
         url,
         transportFactory: webSocketTransport(token),
+        // This client never owns a run, and `_honk/model/list` / `set_config_option`
+        // auto-attach as a viewer in honkd, so without deferring it would reject
+        // another client's pending permission request.
+        permissionPolicy: () => ({ defer: true }),
         log: (m, f) => console.log(`[goose-model] ${m}`, f ?? ""),
       });
     if (msg.model !== undefined) {

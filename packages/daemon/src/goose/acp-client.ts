@@ -206,15 +206,28 @@ export class DisconnectedDuringTurn extends Error {
   }
 }
 
+function normalizeProtocolErrorData(data: unknown): string | undefined {
+  if (typeof data === "string") return data.length > 0 ? data : undefined;
+  if (data === undefined || data === null) return undefined;
+  try {
+    return JSON.stringify(data) ?? String(data);
+  } catch {
+    return String(data);
+  }
+}
+
 /** A JSON-RPC error that is not one of the modelled protocol outcomes. */
 export class GooseProtocolError extends Error {
   readonly code: number;
+  readonly rpcMessage: string;
   readonly data: string | undefined;
-  constructor(code: number, message: string, data?: string) {
-    super(data ? `${message}: ${data}` : message);
+  constructor(code: number, message: string, data?: unknown) {
+    const normalized = normalizeProtocolErrorData(data);
+    super(normalized ? `${message}: ${normalized}` : message);
     this.name = "GooseProtocolError";
     this.code = code;
-    this.data = data;
+    this.rpcMessage = message;
+    this.data = normalized;
   }
 }
 
@@ -1456,7 +1469,7 @@ export class GooseAcpClient {
   ): Promise<JsonRpcResponse> {
     const transport = this.ensureTransport(method);
     // Narrows the one allowlisted method whose reach depends on its params; see
-    // the 2026-11-30 decision on ALLOWED_ACP_METHODS.
+    // the 2026-11-30 and 2026-12-29 decisions on ALLOWED_ACP_METHODS.
     if (method === "session/set_config_option" && !ALLOWED_CONFIG_IDS.includes(String(params.configId))) {
       throw new Error(`goose acp client refused session/set_config_option for configId ${String(params.configId)} (only ${ALLOWED_CONFIG_IDS.join(", ")})`);
     }
@@ -1906,17 +1919,16 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  * (honkd _honk/oneshot); it executes nothing.
  *
  * Human decision (2026-11-30, Jonathan: "make the model configurable in the
- * launch"): `session/set_config_option`, for `/launch --model` and `/model`,
- * restricted to `configId: "model"` and `"provider"` -- `call` refuses any
- * other configId, so pigeon cannot change a session's mode, effort or any other
- * option through it. `"provider"` is used solely alongside `"model"` when
- * switching to a model belonging to another configured provider (e.g.
- * `codex_lb` from `gcp_vertex_ai`), as approved on 2026-11-30 and 2026-12-29
- * (`pigeon-3sn0`). It executes nothing.
+ * launch"): `session/set_config_option`, restricted to `configId: "model"` for
+ * `/launch --model` -- `call` refuses any configId outside `ALLOWED_CONFIG_IDS`,
+ * so pigeon cannot change a session's mode, effort or any other option through
+ * it. It executes nothing.
  *
- * Human decision (2026-12-29, Jonathan, pigeon-3sn0): `_honk/model/list`,
- * read-only, reads honkd's `--models-file` and the session's `configOptions`,
- * executes nothing.
+ * Human decision (2026-12-29, Jonathan, pigeon-3sn0, Slack pigeon channel):
+ * `_honk/model/list` (read-only, reads honkd's `--models-file` and the
+ * session's `configOptions`) and `"provider"` in `ALLOWED_CONFIG_IDS` (used
+ * solely alongside `"model"` when switching to a model on another configured
+ * provider, e.g. `codex_lb` from `gcp_vertex_ai`). Neither executes anything.
  */
 export const ALLOWED_ACP_METHODS = [
   "initialize",
@@ -1933,7 +1945,9 @@ export const ALLOWED_ACP_METHODS = [
 
 /**
  * The only `session/set_config_option` configIds this client may send.
- * `"provider"` is used solely alongside `"model"` when switching to a model
- * belonging to another configured provider (approved 2026-11-30 and 2026-12-29).
+ * `"model"` was approved 2026-11-30 (`/launch --model`); `"provider"` was
+ * approved 2026-12-29 (Jonathan, `pigeon-3sn0`, Slack pigeon channel) and is
+ * used solely alongside `"model"` when switching to a model on another
+ * configured provider.
  */
 const ALLOWED_CONFIG_IDS: readonly string[] = ["model", "provider"];

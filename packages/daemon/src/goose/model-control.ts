@@ -2,7 +2,8 @@ import { backendSessionIdOf, type SessionRecord } from "../storage/types.js";
 import { GooseProtocolError, type GooseModelListResult } from "./acp-client.js";
 import { withDeadline } from "./deadline.js";
 import type { GooseModelHolder } from "./launch-ingest.js";
-import { NON_TURN_TIMEOUT_MS } from "./session-runner.js";
+
+const DEFAULT_MODEL_CONTROL_TIMEOUT_MS = 20_000;
 
 export interface GooseModelClient {
   readonly isHonk: boolean;
@@ -36,7 +37,22 @@ function isMethodNotFound(err: unknown): boolean {
 }
 
 function isBusyError(err: unknown): err is GooseProtocolError {
-  return err instanceof GooseProtocolError && err.code === -32002;
+  if (!(err instanceof GooseProtocolError) || err.code !== -32002) return false;
+  if (err.data) {
+    try {
+      const parsed = JSON.parse(err.data) as unknown;
+      if (parsed && typeof parsed === "object" && (parsed as Record<string, unknown>).honk === "busy") {
+        return true;
+      }
+    } catch {
+      // non-JSON data: fall through to message check
+    }
+  }
+  return /\bbusy\b/i.test(err.rpcMessage);
+}
+
+function isRpcRefusal(err: unknown): err is GooseProtocolError {
+  return err instanceof GooseProtocolError && err.code !== -1;
 }
 
 function formatNonHonkListFallback(current: string | undefined): string {
@@ -79,7 +95,7 @@ function formatModelList(res: GooseModelListResult, fallbackCurrent: string | un
 
 function formatBusyReply(model: string, err: GooseProtocolError, prevModel: string | undefined): string {
   return (
-    `Could not switch model to \`${model}\`: a turn is currently running (${err.message}).`
+    `Could not switch model to \`${model}\`: a turn is currently running (${err.rpcMessage}).`
     + (prevModel ? ` Session stays on \`${prevModel}\`.` : "")
   );
 }
@@ -101,13 +117,15 @@ export async function executeGooseModelList(
     }
 
     const backendSessionId = backendSessionIdOf(session);
-    const timeoutMs = deps.timeoutMs ?? NON_TURN_TIMEOUT_MS;
+    const totalTimeoutMs = deps.timeoutMs ?? DEFAULT_MODEL_CONTROL_TIMEOUT_MS;
+    const deadlineAt = Date.now() + totalTimeoutMs;
+    const budgetMs = () => Math.max(1, deadlineAt - Date.now());
     const client = deps.createClient(
       session.backendEndpoint,
       session.backendAuthToken ?? deps.defaultAcpToken,
     );
     try {
-      await withDeadline(client.connect(), timeoutMs, "connect");
+      await withDeadline(client.connect(), budgetMs(), "connect");
       if (!client.isHonk) {
         replyText = formatNonHonkListFallback(deps.lookupGooseModel?.(backendSessionId));
       } else {
@@ -115,7 +133,7 @@ export async function executeGooseModelList(
         try {
           res = await withDeadline(
             client.listModels(backendSessionId, { allProviders: true }),
-            timeoutMs,
+            budgetMs(),
             "list models",
           );
         } catch (err) {
@@ -173,13 +191,15 @@ export async function executeGooseModelSet(
     }
 
     const backendSessionId = backendSessionIdOf(session);
-    const timeoutMs = deps.timeoutMs ?? NON_TURN_TIMEOUT_MS;
+    const totalTimeoutMs = deps.timeoutMs ?? DEFAULT_MODEL_CONTROL_TIMEOUT_MS;
+    const deadlineAt = Date.now() + totalTimeoutMs;
+    const budgetMs = () => Math.max(1, deadlineAt - Date.now());
     const client = deps.createClient(
       session.backendEndpoint,
       session.backendAuthToken ?? deps.defaultAcpToken,
     );
     try {
-      replyText = await runModelSet(client, backendSessionId, model, timeoutMs, deps);
+      replyText = await runModelSet(client, backendSessionId, model, budgetMs, deps);
     } finally {
       client.close();
     }
@@ -194,10 +214,10 @@ async function runModelSet(
   client: GooseModelClient,
   backendSessionId: string,
   model: string,
-  timeoutMs: number,
+  budgetMs: () => number,
   deps: GooseModelControlDeps,
 ): Promise<string> {
-  await withDeadline(client.connect(), timeoutMs, "connect");
+  await withDeadline(client.connect(), budgetMs(), "connect");
 
   // Step 1: Resolve available models and previous model (if honkd supports it).
   let list: GooseModelListResult | undefined;
@@ -206,7 +226,7 @@ async function runModelSet(
     try {
       list = await withDeadline(
         client.listModels(backendSessionId, { allProviders: true }),
-        timeoutMs,
+        budgetMs(),
         "list models",
       );
       listModelsSupported = true;
@@ -240,39 +260,95 @@ async function runModelSet(
     try {
       await withDeadline(
         client.setProvider(backendSessionId, targetProvider),
-        timeoutMs,
+        budgetMs(),
         "set provider",
       );
     } catch (err) {
-      return isBusyError(err)
-        ? formatBusyReply(model, err, prevModel)
-        : `Could not switch provider to \`${targetProvider}\` for \`${model}\`: ${errorMessage(err)}.`
-          + (prevModel ? ` Session stays on \`${prevModel}\`.` : "");
+      if (isBusyError(err)) {
+        return formatBusyReply(model, err, prevModel);
+      }
+      if (isRpcRefusal(err)) {
+        return (
+          `Could not switch provider to \`${targetProvider}\` for \`${model}\`: ${errorMessage(err)}.`
+          + (prevModel ? ` Session stays on \`${prevModel}\`.` : "")
+        );
+      }
+      return (
+        `Could not switch provider to \`${targetProvider}\` for \`${model}\`: ${errorMessage(err)}. `
+        + "Could not confirm whether the provider changed; run `/model` to check."
+      );
     }
   }
 
-  // Step 3: Switch model (rolling back provider on failure if we switched it).
+  // Step 3: Switch model (rolling back provider + model and verifying on cross-provider failure).
   try {
-    await withDeadline(client.setModel(backendSessionId, model), timeoutMs, "set model");
+    await withDeadline(client.setModel(backendSessionId, model), budgetMs(), "set model");
   } catch (err) {
-    let rollbackWarning = "";
     if (targetProvider && list?.provider) {
+      let rollbackErr: string | undefined;
       try {
         await withDeadline(
           client.setProvider(backendSessionId, list.provider),
-          timeoutMs,
+          budgetMs(),
           "restore provider",
         );
+        if (prevModel) {
+          await withDeadline(
+            client.setModel(backendSessionId, prevModel),
+            budgetMs(),
+            "restore model",
+          );
+        }
       } catch (rbErr) {
-        rollbackWarning = ` ⚠️ Failed to restore previous provider \`${list.provider}\`: ${errorMessage(rbErr)}.`;
+        rollbackErr = errorMessage(rbErr);
       }
+
+      let actual: GooseModelListResult | undefined;
+      try {
+        actual = await withDeadline(
+          client.listModels(backendSessionId, { allProviders: false }),
+          budgetMs(),
+          "verify rollback",
+        );
+      } catch (vErr) {
+        rollbackErr = rollbackErr ?? errorMessage(vErr);
+      }
+
+      let rollbackNote: string;
+      const providerMatches = !actual?.provider || actual.provider === list.provider;
+      if (actual && prevModel && actual.current === prevModel && providerMatches) {
+        rollbackNote = `Restored \`${prevModel}\`.`;
+      } else if (actual && actual.current !== null) {
+        const mismatchedProvider = Boolean(prevModel && actual.current === prevModel && !providerMatches);
+        rollbackNote =
+          `⚠️ Session is now on \`${actual.current}\`${actual.provider ? ` (${actual.provider})` : ""}`
+          + (mismatchedProvider
+            ? `, not provider \`${list.provider}\`.`
+            : prevModel ? `, not \`${prevModel}\`.` : ".");
+      } else {
+        rollbackNote =
+          `⚠️ Rollback could not be confirmed${rollbackErr ? ` (${rollbackErr})` : ""}; `
+          + "run `/model` to check the session's current model.";
+      }
+
+      const reason = isBusyError(err)
+        ? `a turn is currently running (${err.rpcMessage})`
+        : errorMessage(err);
+      return `Could not switch model to \`${model}\`: ${reason}. ${rollbackNote}`;
+    }
+
+    if (isBusyError(err)) {
+      return formatBusyReply(model, err, prevModel);
+    }
+    if (isRpcRefusal(err)) {
+      return (
+        `Could not switch model to \`${model}\`: ${errorMessage(err)}.`
+        + (prevModel ? ` Session stays on \`${prevModel}\`.` : "")
+      );
     }
     return (
-      (isBusyError(err)
-        ? formatBusyReply(model, err, prevModel)
-        : `Could not switch model to \`${model}\`: ${errorMessage(err)}.`
-          + (prevModel ? ` Session stays on \`${prevModel}\`.` : ""))
-      + rollbackWarning
+      `Could not switch model to \`${model}\`: ${errorMessage(err)}. `
+      + "Could not confirm whether the model changed; run `/model` to check."
     );
   }
 
@@ -282,7 +358,7 @@ async function runModelSet(
     try {
       const verified = await withDeadline(
         client.listModels(backendSessionId, { allProviders: false }),
-        timeoutMs,
+        budgetMs(),
         "verify model",
       );
       if (verified.current !== null && verified.current !== model) {

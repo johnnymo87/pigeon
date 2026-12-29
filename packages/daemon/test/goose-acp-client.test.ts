@@ -1569,6 +1569,59 @@ describe("GooseAcpClient", () => {
       await expect(p3).rejects.toThrow(GooseProtocolError);
     });
 
+    it("defers server-initiated session/request_permission while listModels is in flight", async () => {
+      const peer = new FakePeer();
+      autoHandshake(peer);
+      const client = makeClient(peer, {
+        permissionPolicy: () => ({ defer: true }),
+      });
+      await client.connect();
+
+      const p = client.listModels("sess-1");
+      const req = peer.lastOf("_honk/model/list")!;
+      const permId = "perm-model-1";
+      peer.emit({
+        jsonrpc: "2.0",
+        id: permId,
+        method: "session/request_permission",
+        params: {
+          sessionId: "sess-1",
+          options: MEASURED_GOOSE_PERMISSION_OPTIONS,
+        },
+      });
+
+      const repliesForPerm = peer.sent.filter((m) => m.id === permId);
+      expect(repliesForPerm).toEqual([]);
+
+      peer.reply(req.id, {
+        provider: "gcp_vertex_ai",
+        current: "gemini-4-neon",
+        models: [{ id: "gemini-4-neon", name: "Neon", source: "file", provider: "gcp_vertex_ai" }],
+      });
+      await expect(p).resolves.toMatchObject({ current: "gemini-4-neon" });
+      expect(peer.sent.filter((m) => m.id === permId)).toEqual([]);
+    });
+
+    it("normalizes object error data in GooseProtocolError without [object Object]", () => {
+      const err = new GooseProtocolError(-32002, "session is busy; try after this turn", {
+        honk: "busy",
+      });
+      expect(err.rpcMessage).toBe("session is busy; try after this turn");
+      expect(err.data).toBe('{"honk":"busy"}');
+      expect(err.message).toBe('session is busy; try after this turn: {"honk":"busy"}');
+      expect(err.message).not.toContain("[object Object]");
+
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      const circErr = new GooseProtocolError(-32002, "bad data", circular);
+      expect(circErr.rpcMessage).toBe("bad data");
+      expect(typeof circErr.data).toBe("string");
+
+      const emptyErr = new GooseProtocolError(-32002, "plain", "");
+      expect(emptyErr.data).toBeUndefined();
+      expect(emptyErr.message).toBe("plain");
+    });
+
     it("has no method that looks like tool execution", () => {
       for (const m of ALLOWED_ACP_METHODS) {
         expect(m).not.toMatch(/tools?\//);

@@ -368,47 +368,144 @@ describe("executeGooseModelSet", () => {
     expect(client.setModel).toHaveBeenCalledWith("goose-native-1", "claude-opus-5-6");
   });
 
-  it("rolls back provider when setModel fails after setProvider succeeded", async () => {
-    const setProvider = vi.fn(async () => {});
-    const setModel = vi.fn(async () => {
-      throw new Error("bad model");
+function makeStatefulCrossProviderClient(opts: {
+  initialProvider?: string;
+  initialModel?: string;
+  failSetModel?: (model: string, provider: string) => Error | undefined;
+  failSetProvider?: (provider: string, callIndex: number) => Error | undefined;
+  failListModels?: (callIndex: number, allProviders?: boolean) => Error | undefined;
+} = {}) {
+  let provider = opts.initialProvider ?? "gcp_vertex_ai";
+  let current = opts.initialModel ?? "gemini-4-neon";
+  let providerCalls = 0;
+  let listCalls = 0;
+  const order: string[] = [];
+
+  const client: GooseModelClient = {
+    isHonk: true,
+    connect: vi.fn(async () => {}),
+    listModels: vi.fn(async (_sid: string, callOpts?: { allProviders?: boolean }) => {
+      const idx = ++listCalls;
+      const err = opts.failListModels?.(idx, callOpts?.allProviders);
+      if (err) throw err;
+      return {
+        provider,
+        current,
+        models: [
+          { id: "gemini-4-neon", name: "Neon", source: "file", provider: "gcp_vertex_ai" },
+          { id: "claude-opus-5-6", name: "Opus 5.6", source: "file", provider: "gcp_vertex_ai" },
+          { id: "gpt-6-astra", name: "Astra", source: "file", provider: "codex_lb" },
+        ],
+      };
+    }),
+    setProvider: vi.fn(async (_sid: string, nextProvider: string) => {
+      const idx = ++providerCalls;
+      order.push(`provider:${nextProvider}`);
+      const err = opts.failSetProvider?.(nextProvider, idx);
+      if (err) throw err;
+      provider = nextProvider;
+      current = `${nextProvider}-default`;
+    }),
+    setModel: vi.fn(async (_sid: string, nextModel: string) => {
+      order.push(`model:${nextModel}`);
+      const err = opts.failSetModel?.(nextModel, provider);
+      if (err) throw err;
+      current = nextModel;
+    }),
+    close: vi.fn(),
+  };
+
+  return {
+    client,
+    order,
+    getState: () => ({ provider, current }),
+  };
+}
+
+  it("rolls back both provider and model and verifies when cross-provider setModel fails", async () => {
+    const { client, order, getState } = makeStatefulCrossProviderClient({
+      failSetModel: (model) => (model === "gpt-6-astra" ? new GooseProtocolError(-32602, "bad model") : undefined),
     });
-    const client = makeFakeClient({ setProvider, setModel });
     const holdModel = vi.fn(async () => "pinned: ok");
     const { deps, replies } = makeDeps({ client, holdModel });
 
     await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
 
-    expect(setProvider).toHaveBeenNthCalledWith(1, "goose-native-1", "codex_lb");
-    expect(setProvider).toHaveBeenNthCalledWith(2, "goose-native-1", "gcp_vertex_ai");
+    expect(order).toEqual([
+      "provider:codex_lb",
+      "model:gpt-6-astra",
+      "provider:gcp_vertex_ai",
+      "model:gemini-4-neon",
+    ]);
+    expect(client.listModels).toHaveBeenNthCalledWith(2, "goose-native-1", { allProviders: false });
+    expect(getState()).toEqual({ provider: "gcp_vertex_ai", current: "gemini-4-neon" });
     expect(holdModel).not.toHaveBeenCalled();
     expect(replies).toEqual([
-      "Could not switch model to `gpt-6-astra`: bad model. Session stays on `gemini-4-neon`.",
+      "Could not switch model to `gpt-6-astra`: bad model. Restored `gemini-4-neon`.",
     ]);
   });
 
-  it("reports rollback failure when restoring provider also fails", async () => {
-    const setProvider = vi
-      .fn<GooseModelClient["setProvider"]>()
-      .mockResolvedValueOnce(undefined)
-      .mockRejectedValueOnce(new Error("restore failed"));
-    const setModel = vi.fn(async () => {
-      throw new Error("bad model");
+  it("reports actual model when rollback restore of prevModel fails and verify shows provider default", async () => {
+    const { client, order } = makeStatefulCrossProviderClient({
+      failSetModel: (model) => {
+        if (model === "gpt-6-astra") return new GooseProtocolError(-32602, "bad model");
+        if (model === "gemini-4-neon") return new Error("restore model failed");
+        return undefined;
+      },
     });
-    const client = makeFakeClient({ setProvider, setModel });
     const { deps, replies } = makeDeps({ client });
 
     await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
 
+    expect(order).toEqual([
+      "provider:codex_lb",
+      "model:gpt-6-astra",
+      "provider:gcp_vertex_ai",
+      "model:gemini-4-neon",
+    ]);
+    expect(replies[0]).not.toContain("Session stays on `gemini-4-neon`");
     expect(replies).toEqual([
-      "Could not switch model to `gpt-6-astra`: bad model. Session stays on `gemini-4-neon`. ⚠️ Failed to restore previous provider `gcp_vertex_ai`: restore failed.",
+      "Could not switch model to `gpt-6-astra`: bad model. ⚠️ Session is now on `gcp_vertex_ai-default` (gcp_vertex_ai), not `gemini-4-neon`.",
     ]);
   });
 
-  it("reports mid-turn busy error (-32002) on setModel clearly without pinning", async () => {
+  it("reports actual model when restoring provider fails and verify shows new provider default", async () => {
+    const { client } = makeStatefulCrossProviderClient({
+      failSetProvider: (_prov, idx) => (idx === 2 ? new Error("restore failed") : undefined),
+      failSetModel: () => new Error("bad model"),
+    });
+    const { deps, replies } = makeDeps({ client });
+
+    await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
+
+    expect(replies[0]).not.toContain("Session stays on `gemini-4-neon`");
+    expect(replies).toEqual([
+      "Could not switch model to `gpt-6-astra`: bad model. ⚠️ Session is now on `codex_lb-default` (codex_lb), not `gemini-4-neon`.",
+    ]);
+  });
+
+  it("reports rollback unconfirmed when both restore and verify fail", async () => {
+    const { client } = makeStatefulCrossProviderClient({
+      failSetProvider: (_prov, idx) => (idx === 2 ? new Error("restore failed") : undefined),
+      failSetModel: () => new Error("bad model"),
+      failListModels: (idx) => (idx === 2 ? new Error("verify down") : undefined),
+    });
+    const { deps, replies } = makeDeps({ client });
+
+    await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
+
+    expect(replies[0]).not.toContain("Session stays on `gemini-4-neon`");
+    expect(replies).toEqual([
+      "Could not switch model to `gpt-6-astra`: bad model. ⚠️ Rollback could not be confirmed (restore failed); run `/model` to check the session's current model.",
+    ]);
+  });
+
+  it("reports mid-turn busy error (-32002) with object data cleanly without [object Object]", async () => {
     const client = makeFakeClient({
       setModel: vi.fn(async () => {
-        throw new GooseProtocolError(-32002, "session is busy; try after this turn");
+        throw new GooseProtocolError(-32002, "session is busy; try after this turn", {
+          honk: "busy",
+        });
       }),
     });
     const holdModel = vi.fn(async () => "pinned: ok");
@@ -417,15 +514,56 @@ describe("executeGooseModelSet", () => {
     await executeGooseModelSet("gse_abc12345", "claude-opus-5-6", deps);
 
     expect(holdModel).not.toHaveBeenCalled();
+    expect(replies[0]).not.toContain("[object Object]");
+    expect(replies[0]).not.toContain('{"honk":"busy"}');
     expect(replies).toEqual([
       "Could not switch model to `claude-opus-5-6`: a turn is currently running (session is busy; try after this turn). Session stays on `gemini-4-neon`.",
+    ]);
+  });
+
+  it("does not misclassify -32002 Session not found as a running turn", async () => {
+    const client = makeFakeClient({
+      setModel: vi.fn(async () => {
+        throw new GooseProtocolError(-32002, "Session not found");
+      }),
+    });
+    const holdModel = vi.fn(async () => "pinned: ok");
+    const { deps, replies } = makeDeps({ client, holdModel });
+
+    await executeGooseModelSet("gse_abc12345", "claude-opus-5-6", deps);
+
+    expect(holdModel).not.toHaveBeenCalled();
+    expect(replies[0]).not.toContain("a turn is currently running");
+    expect(replies).toEqual([
+      "Could not switch model to `claude-opus-5-6`: Session not found. Session stays on `gemini-4-neon`.",
     ]);
   });
 
   it("reports mid-turn busy error (-32002) on setProvider clearly without calling setModel or pinning", async () => {
     const client = makeFakeClient({
       setProvider: vi.fn(async () => {
-        throw new GooseProtocolError(-32002, "session is busy; try after this turn");
+        throw new GooseProtocolError(-32002, "session is busy; try after this turn", {
+          honk: "busy",
+        });
+      }),
+    });
+    const holdModel = vi.fn(async () => "pinned: ok");
+    const { deps, replies } = makeDeps({ client, holdModel });
+
+    await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
+
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(holdModel).not.toHaveBeenCalled();
+    expect(replies[0]).not.toContain("[object Object]");
+    expect(replies).toEqual([
+      "Could not switch model to `gpt-6-astra`: a turn is currently running (session is busy; try after this turn). Session stays on `gemini-4-neon`.",
+    ]);
+  });
+
+  it("reports explicit setProvider RPC refusal as staying on prevModel", async () => {
+    const client = makeFakeClient({
+      setProvider: vi.fn(async () => {
+        throw new GooseProtocolError(-32602, "provider auth missing");
       }),
     });
     const holdModel = vi.fn(async () => "pinned: ok");
@@ -436,11 +574,64 @@ describe("executeGooseModelSet", () => {
     expect(client.setModel).not.toHaveBeenCalled();
     expect(holdModel).not.toHaveBeenCalled();
     expect(replies).toEqual([
-      "Could not switch model to `gpt-6-astra`: a turn is currently running (session is busy; try after this turn). Session stays on `gemini-4-neon`.",
+      "Could not switch provider to `codex_lb` for `gpt-6-astra`: provider auth missing. Session stays on `gemini-4-neon`.",
     ]);
   });
 
-  it("reports general setProvider error clearly without calling setModel or pinning", async () => {
+  it("does not claim Session stays on prevModel when setProvider times out", async () => {
+    const client = makeFakeClient({
+      setProvider: vi.fn(() => new Promise<void>(() => {})),
+    });
+    const holdModel = vi.fn(async () => "pinned: ok");
+    const { deps, replies } = makeDeps({ client, holdModel, timeoutMs: 25 });
+
+    await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
+
+    expect(client.setModel).not.toHaveBeenCalled();
+    expect(holdModel).not.toHaveBeenCalled();
+    expect(replies[0]).not.toContain("Session stays on `gemini-4-neon`");
+    expect(replies[0]).toContain("Could not switch provider to `codex_lb` for `gpt-6-astra`");
+    expect(replies[0]).toContain("Could not confirm whether the provider changed; run `/model` to check.");
+  });
+
+  it("does not claim Session stays on prevModel when same-provider setModel times out", async () => {
+    const client = makeFakeClient({
+      setModel: vi.fn(() => new Promise<void>(() => {})),
+    });
+    const holdModel = vi.fn(async () => "pinned: ok");
+    const { deps, replies } = makeDeps({ client, holdModel, timeoutMs: 25 });
+
+    await executeGooseModelSet("gse_abc12345", "claude-opus-5-6", deps);
+
+    expect(holdModel).not.toHaveBeenCalled();
+    expect(replies[0]).not.toContain("Session stays on `gemini-4-neon`");
+    expect(replies[0]).toContain("Could not switch model to `claude-opus-5-6`");
+    expect(replies[0]).toContain("Could not confirm whether the model changed; run `/model` to check.");
+  });
+
+  it("reports busy cross-provider setModel with rollback verification", async () => {
+    const { client, order } = makeStatefulCrossProviderClient({
+      failSetModel: (model) =>
+        model === "gpt-6-astra"
+          ? new GooseProtocolError(-32002, "session is busy; try after this turn", { honk: "busy" })
+          : undefined,
+    });
+    const { deps, replies } = makeDeps({ client });
+
+    await executeGooseModelSet("gse_abc12345", "gpt-6-astra", deps);
+
+    expect(order).toEqual([
+      "provider:codex_lb",
+      "model:gpt-6-astra",
+      "provider:gcp_vertex_ai",
+      "model:gemini-4-neon",
+    ]);
+    expect(replies).toEqual([
+      "Could not switch model to `gpt-6-astra`: a turn is currently running (session is busy; try after this turn). Restored `gemini-4-neon`.",
+    ]);
+  });
+
+  it("does not claim Session stays on prevModel when setProvider rejects with transport error", async () => {
     const client = makeFakeClient({
       setProvider: vi.fn(async () => {
         throw new Error("provider auth missing");
@@ -453,8 +644,9 @@ describe("executeGooseModelSet", () => {
 
     expect(client.setModel).not.toHaveBeenCalled();
     expect(holdModel).not.toHaveBeenCalled();
+    expect(replies[0]).not.toContain("Session stays on `gemini-4-neon`");
     expect(replies).toEqual([
-      "Could not switch provider to `codex_lb` for `gpt-6-astra`: provider auth missing. Session stays on `gemini-4-neon`.",
+      "Could not switch provider to `codex_lb` for `gpt-6-astra`: provider auth missing. Could not confirm whether the provider changed; run `/model` to check.",
     ]);
   });
 
