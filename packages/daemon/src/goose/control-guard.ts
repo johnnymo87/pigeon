@@ -36,7 +36,8 @@
 /** What a control command should do when its target is a goose session. */
 export type GooseControlVerdict =
   | { kind: "refuse"; reply: string }
-  | { kind: "kill" };
+  | { kind: "kill" }
+  | { kind: "model" };
 
 export interface GooseControlLookup {
   /** The session's `backend_kind`, or undefined when there is no such session. */
@@ -46,8 +47,8 @@ export interface GooseControlLookup {
 
 /**
  * Decides what a control command should do for a session.
- * OpenCode has been retired, so only goose-acp sessions support /kill; all
- * other control commands and non-goose sessions are refused with an explicit reply.
+ * OpenCode has been retired, so only goose-acp sessions support /kill and /model;
+ * all other control commands and non-goose sessions are refused with an explicit reply.
  */
 export function gooseControlVerdict(
   command: "kill" | "interrupt" | "compact" | "mcp" | "model",
@@ -88,9 +89,6 @@ export function gooseControlVerdict(
           + "configured in its own config, not per session from here.",
       };
     case "model":
-      return {
-        kind: "refuse",
-        reply: "/model is not supported for goose sessions.",
-      };
+      return { kind: "model" };
   }
 }

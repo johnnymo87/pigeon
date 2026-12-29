@@ -109,6 +109,20 @@ export interface GooseImageContent {
   mimeType: string;
 }
 
+export interface GooseModelEntry {
+  id: string;
+  name: string;
+  source: string;
+  provider: string | null;
+}
+
+export interface GooseModelListResult {
+  provider: string | null;
+  current: string | null;
+  models: GooseModelEntry[];
+  warning?: string;
+}
+
 /**
  * Builds the ACP `prompt` content-block array for `session/prompt` and
  * `_goose/unstable/session/steer`. Preserves the exact `[{ type: "text", text }]`
@@ -192,15 +206,28 @@ export class DisconnectedDuringTurn extends Error {
   }
 }
 
+function normalizeProtocolErrorData(data: unknown): string | undefined {
+  if (typeof data === "string") return data.length > 0 ? data : undefined;
+  if (data === undefined || data === null) return undefined;
+  try {
+    return JSON.stringify(data) ?? String(data);
+  } catch {
+    return String(data);
+  }
+}
+
 /** A JSON-RPC error that is not one of the modelled protocol outcomes. */
 export class GooseProtocolError extends Error {
   readonly code: number;
+  readonly rpcMessage: string;
   readonly data: string | undefined;
-  constructor(code: number, message: string, data?: string) {
-    super(data ? `${message}: ${data}` : message);
+  constructor(code: number, message: string, data?: unknown) {
+    const normalized = normalizeProtocolErrorData(data);
+    super(normalized ? `${message}: ${normalized}` : message);
     this.name = "GooseProtocolError";
     this.code = code;
-    this.data = data;
+    this.rpcMessage = message;
+    this.data = normalized;
   }
 }
 
@@ -1304,6 +1331,70 @@ export class GooseAcpClient {
     }
   }
 
+  /**
+   * Switches a session's provider via `session/set_config_option`, used solely
+   * alongside `setModel` when switching to a model belonging to another
+   * configured provider.
+   */
+  async setProvider(sessionId: string, provider: string): Promise<void> {
+    const res = await this.call(
+      "session/set_config_option",
+      { sessionId, configId: "provider", value: provider },
+      { sessionId, isTurn: false },
+    );
+    if (res.error) {
+      throw new GooseProtocolError(res.error.code, res.error.message, res.error.data);
+    }
+    const options = res.result?.configOptions;
+    const current = Array.isArray(options)
+      ? options.find((o: { id?: unknown }) => o?.id === "provider")?.currentValue
+      : undefined;
+    if (typeof current === "string" && current !== provider) {
+      throw new GooseProtocolError(-1, `session/set_config_option answered OK but the session's provider is ${current}, not ${provider}`);
+    }
+  }
+
+  /**
+   * Lists models available to a session via `_honk/model/list` (read-only).
+   */
+  async listModels(
+    sessionId: string,
+    opts?: { allProviders?: boolean },
+  ): Promise<GooseModelListResult> {
+    const res = await this.call(
+      "_honk/model/list",
+      { sessionId, allProviders: opts?.allProviders ?? true },
+      { sessionId, isTurn: false },
+    );
+    if (res.error) {
+      throw new GooseProtocolError(res.error.code, res.error.message, res.error.data);
+    }
+    const raw = (res.result && typeof res.result === "object"
+      ? res.result
+      : {}) as Record<string, unknown>;
+    const provider = typeof raw.provider === "string" ? raw.provider : null;
+    const current = typeof raw.current === "string" ? raw.current : null;
+    const models: GooseModelEntry[] = [];
+    if (Array.isArray(raw.models)) {
+      for (const entry of raw.models) {
+        if (!entry || typeof entry !== "object") continue;
+        const m = entry as Record<string, unknown>;
+        if (typeof m.id !== "string" || m.id.trim() === "") continue;
+        models.push({
+          id: m.id,
+          name: typeof m.name === "string" ? m.name : m.id,
+          source: typeof m.source === "string" ? m.source : "",
+          provider: typeof m.provider === "string" ? m.provider : null,
+        });
+      }
+    }
+    const result: GooseModelListResult = { provider, current, models };
+    if (typeof raw.warning === "string" && raw.warning.length > 0) {
+      result.warning = raw.warning;
+    }
+    return result;
+  }
+
   async renameSession(sessionId: string, title: string): Promise<void> {
     const res = await this.call(
       "_goose/unstable/session/rename",
@@ -1378,7 +1469,7 @@ export class GooseAcpClient {
   ): Promise<JsonRpcResponse> {
     const transport = this.ensureTransport(method);
     // Narrows the one allowlisted method whose reach depends on its params; see
-    // the 2026-11-30 decision on ALLOWED_ACP_METHODS.
+    // the 2026-11-30 and 2026-12-29 decisions on ALLOWED_ACP_METHODS.
     if (method === "session/set_config_option" && !ALLOWED_CONFIG_IDS.includes(String(params.configId))) {
       throw new Error(`goose acp client refused session/set_config_option for configId ${String(params.configId)} (only ${ALLOWED_CONFIG_IDS.join(", ")})`);
     }
@@ -1828,14 +1919,16 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  * (honkd _honk/oneshot); it executes nothing.
  *
  * Human decision (2026-11-30, Jonathan: "make the model configurable in the
- * launch"): `session/set_config_option`, for `/launch --model` only, and only
- * with `configId: "model"` -- `call` refuses any other configId, so pigeon
- * cannot change a session's mode, effort or any other option through it.
- * Through honkd a model id that belongs to another provider (codex_lb) does
- * switch the session's provider too (honk-9qf.15.24), which is the owner's
- * choice to make. It switches the model of a session pigeon just minted,
- * before its first prompt, as `honk launch --model` and honk chat's `/model`
- * do. It executes nothing.
+ * launch"): `session/set_config_option`, restricted to `configId: "model"` for
+ * `/launch --model` -- `call` refuses any configId outside `ALLOWED_CONFIG_IDS`,
+ * so pigeon cannot change a session's mode, effort or any other option through
+ * it. It executes nothing.
+ *
+ * Human decision (2026-12-29, Jonathan, pigeon-3sn0, Slack pigeon channel):
+ * `_honk/model/list` (read-only, reads honkd's `--models-file` and the
+ * session's `configOptions`) and `"provider"` in `ALLOWED_CONFIG_IDS` (used
+ * solely alongside `"model"` when switching to a model on another configured
+ * provider, e.g. `codex_lb` from `gcp_vertex_ai`). Neither executes anything.
  */
 export const ALLOWED_ACP_METHODS = [
   "initialize",
@@ -1847,7 +1940,14 @@ export const ALLOWED_ACP_METHODS = [
   "session/load",
   "_honk/quote",
   "session/set_config_option",
+  "_honk/model/list",
 ] as const;
 
-/** The only `session/set_config_option` configId this client may send. */
-const ALLOWED_CONFIG_IDS: readonly string[] = ["model"];
+/**
+ * The only `session/set_config_option` configIds this client may send.
+ * `"model"` was approved 2026-11-30 (`/launch --model`); `"provider"` was
+ * approved 2026-12-29 (Jonathan, `pigeon-3sn0`, Slack pigeon channel) and is
+ * used solely alongside `"model"` when switching to a model on another
+ * configured provider.
+ */
+const ALLOWED_CONFIG_IDS: readonly string[] = ["model", "provider"];
