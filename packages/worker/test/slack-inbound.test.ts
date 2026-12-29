@@ -1685,6 +1685,28 @@ describe("slash commands: queueing and refusals", () => {
     ]);
   });
 
+  it("/model accepts bare model ids and refuses truncated refs or extra arguments with usage", async () => {
+    const box = await mkBox();
+    const ch = await seedSessionChannel(box);
+    const goose = await seedSession(box.machineId, "gse_72976d25-5e64-539f-8cba-433dcaa3aa4b");
+
+    const shortRef = await json(await sendCommand(box, "/model", "ses_abc", ch.channelId));
+    expect(shortRef.response_type).toBe("ephemeral");
+    expect(shortRef.text).toContain("Usage (the session id is optional");
+    expect(shortRef.text).toContain("/model [&lt;session-id&gt;] [&lt;model-id&gt;]");
+
+    const extra = await json(await sendCommand(box, "/model", "a b", ch.channelId));
+    expect(extra.response_type).toBe("ephemeral");
+    expect(extra.text).toContain("Usage (the session id is optional");
+
+    await sendCommand(box, "/model", "gemini-4-neon", ch.channelId);
+    await sendCommand(box, "/model", `${goose} claude-opus-5-6`, ch.channelId);
+    expect((await commandsFor(box.machineId)).map((r) => [r.command_type, r.command, r.session_id])).toEqual([
+      ["model_set", "gemini-4-neon", ch.sessionId],
+      ["model_set", "claude-opus-5-6", goose],
+    ]);
+  });
+
   it("/launch --tag keeps the prompt in command and the tag in metadata; no flag and no inheritance queues no metadata", async () => {
     const box = await mkBox();
     const alerts = await seedNamedChannel(box, "_alerts");

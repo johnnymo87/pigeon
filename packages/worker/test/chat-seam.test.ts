@@ -217,8 +217,8 @@ describe("parseChatCommand", () => {
     expect(parseChatCommand("/mcp disable slack")).toEqual({ kind: "session", type: "mcp_disable", arg: "slack" });
     expect(parseChatCommand("/model")).toEqual({ kind: "session", type: "model_list", arg: "" });
     expect(parseChatCommand("/model anthropic/opus")).toEqual({ kind: "session", type: "model_set", arg: "anthropic/opus" });
-    // Unchanged quirk: a slash-less /model argument lists.
-    expect(parseChatCommand("/model opus")).toEqual({ kind: "session", type: "model_list", arg: "" });
+    expect(parseChatCommand("/model opus")).toEqual({ kind: "session", type: "model_set", arg: "opus" });
+    expect(parseChatCommand("/model claude-opus-5-6")).toEqual({ kind: "session", type: "model_set", arg: "claude-opus-5-6" });
   });
 
   it("accepts an optional leading session id on session commands", () => {
@@ -232,6 +232,8 @@ describe("parseChatCommand", () => {
     expect(parseChatCommand(`/model ${id} a/b`)).toEqual({ kind: "session", type: "model_set", arg: "a/b", target: id });
     const goose = "gse_72976d25-5e64-539f-8cba-433dcaa3aa4b";
     expect(parseChatCommand(`/kill ${goose}`)).toMatchObject({ type: "kill", target: goose });
+    expect(parseChatCommand(`/model ${goose}`)).toEqual({ kind: "session", type: "model_list", arg: "", target: goose });
+    expect(parseChatCommand(`/model ${goose} gemini-4-neon`)).toEqual({ kind: "session", type: "model_set", arg: "gemini-4-neon", target: goose });
   });
 
   it("answers a session command with unparseable arguments with usage, never as a prompt", () => {
@@ -242,8 +244,13 @@ describe("parseChatCommand", () => {
     expect(parseChatCommand("/compact please")).toEqual({ kind: "usage", command: "compact" });
     expect(parseChatCommand("/mcp")).toEqual({ kind: "usage", command: "mcp" });
     expect(parseChatCommand("/mcp ses_e71285de")).toEqual({ kind: "usage", command: "mcp" });
+    expect(parseChatCommand("/model ses_abc")).toEqual({ kind: "usage", command: "model" });
+    expect(parseChatCommand("/model gse_123")).toEqual({ kind: "usage", command: "model" });
+    expect(parseChatCommand("/model a b")).toEqual({ kind: "usage", command: "model" });
+    expect(parseChatCommand("/model ses_e71285de a b")).toEqual({ kind: "usage", command: "model" });
     expect(parseChatCommand("/killall")).toBeNull();
     expect(parseChatCommand("/mcpx list")).toBeNull();
+    expect(parseChatCommand("/modelx")).toBeNull();
   });
 
   it("parses /rename, /tag and /launch", () => {
@@ -426,6 +433,7 @@ describe("parseChatCommand", () => {
     expect(parseChatCommand("/quote --")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quote more --")).toEqual({ kind: "usage", command: "quote" });
     expect(parseChatCommand("/quotex")).toBeNull();
+    expect(SESSION_COMMAND_USAGE_TEXT).toContain("/model [<session-id>] [<model-id>]");
     expect(SESSION_COMMAND_USAGE_TEXT).toContain("/quote [<session-id>] [N|prev|more|since <time>|full] [<notes>]");
   });
 

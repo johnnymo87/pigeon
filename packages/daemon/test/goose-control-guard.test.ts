@@ -31,8 +31,12 @@ describe("gooseControlVerdict", () => {
     expect((v as { reply: string }).reply).toMatch(/cannot stop/i);
   });
 
+  it("routes /model to the goose model handler", () => {
+    expect(gooseControlVerdict("model", "s", lookup(GOOSE_BACKEND_KIND)).kind).toBe("model");
+  });
+
   it("refuses the commands goose has no equivalent for", () => {
-    for (const cmd of ["compact", "mcp", "model"] as const) {
+    for (const cmd of ["compact", "mcp"] as const) {
       const v = gooseControlVerdict(cmd, "s", lookup(GOOSE_BACKEND_KIND));
       expect(v.kind).toBe("refuse");
       expect((v as { reply: string }).reply).toMatch(/not supported/i);

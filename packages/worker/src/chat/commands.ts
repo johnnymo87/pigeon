@@ -57,7 +57,7 @@ export type ChatCommand =
   | { kind: "launch"; launch: LaunchCommand }
   /**
    * A command about one session. `arg` is the queued `command` column (an MCP server name, a
-   * provider/model, or ""). `target`, when present, is the optional leading `<session-id>`: a full
+   * model id, or ""). `target`, when present, is the optional leading `<session-id>`: a full
    * id or a prefix, resolved by `resolveSessionRef`. Without it the session comes from context
    * (swipe-reply or topic on Telegram, the channel on Slack).
    */
@@ -80,12 +80,12 @@ export const SESSION_COMMAND_USAGE_TEXT = [
   "/interrupt [<session-id>]",
   "/compact [<session-id>]",
   "/mcp [<session-id>] list | enable <server> | disable <server>",
-  "/model [<session-id>] [<provider/model>]",
+  "/model [<session-id>] [<model-id>]",
   "/quote [<session-id>] [N|prev|more|since <time>|full] [<notes>]",
 ].join("\n");
 
 /** Command names whose malformed forms answer with usage (`/killall` is not one of them). */
-const SESSION_COMMAND_NAME_RE = /^\/(kill|interrupt|compact|mcp|quote)(?=$|\s)/;
+const SESSION_COMMAND_NAME_RE = /^\/(kill|interrupt|compact|mcp|model|quote)(?=$|\s)/;
 
 /**
  * A session reference: an opencode (`ses_`) or goose (`gse_`) id, whole or cut short after at
@@ -431,11 +431,13 @@ export function parseChatCommand(text: string): ChatCommand | null {
 
   const model = text.match(MODEL_RE);
   if (model) {
+    const target = model[1];
     const firstArg = model[2];
-    // Unchanged rule: only an argument containing "/" sets a model; anything else lists.
-    return firstArg && firstArg.includes("/")
-      ? session("model_set", firstArg, model[1])
-      : session("model_list", "", model[1]);
+    if (!firstArg) return session("model_list", "", target);
+    if (!target && SHORT_SESSION_REF_RE.test(firstArg)) {
+      return { kind: "usage", command: "model" };
+    }
+    return session("model_set", firstArg, target);
   }
 
   const tag = text.match(TAG_RE);
@@ -444,7 +446,6 @@ export function parseChatCommand(text: string): ChatCommand | null {
   const quote = parseQuoteCommand(text);
   if (quote) return quote;
 
-  // /model always parses (any single argument without "/" lists), so it never reaches here.
   const named = text.match(SESSION_COMMAND_NAME_RE);
   if (named) return { kind: "usage", command: named[1]! };
 

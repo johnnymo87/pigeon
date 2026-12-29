@@ -1471,10 +1471,11 @@ describe("GooseAcpClient", () => {
         "session/load",
         "_honk/quote",
         "session/set_config_option",
+        "_honk/model/list",
       ]);
     });
 
-    it("sends session/set_config_option for the model, and refuses any other configId", async () => {
+    it("sends session/set_config_option for model and provider, and refuses any other configId", async () => {
       const peer = new FakePeer();
       autoHandshake(peer);
       const client = makeClient(peer);
@@ -1490,14 +1491,82 @@ describe("GooseAcpClient", () => {
       peer.reply(peer.lastOf("session/set_config_option")!.id, { configOptions: [{ id: "model", currentValue: "claude-opus-5-5" }] });
       await expect(q).rejects.toThrow(/model is claude-opus-5-5, not gemini-4-neon/);
 
+      const pp = client.setProvider("sess-1", "codex_lb");
+      const sentProvider = peer.lastOf("session/set_config_option")!;
+      expect(sentProvider.params).toEqual({ sessionId: "sess-1", configId: "provider", value: "codex_lb" });
+      peer.reply(sentProvider.id, { configOptions: [{ id: "provider", currentValue: "codex_lb" }] });
+      await expect(pp).resolves.toBeUndefined();
+
+      const pm = client.setProvider("sess-1", "codex_lb");
+      peer.reply(peer.lastOf("session/set_config_option")!.id, { configOptions: [{ id: "provider", currentValue: "gcp_vertex_ai" }] });
+      await expect(pm).rejects.toThrow(/provider is gcp_vertex_ai, not codex_lb/);
+
+      const pe = client.setProvider("sess-1", "codex_lb");
+      peer.replyError(peer.lastOf("session/set_config_option")!.id, -32602, "unknown provider");
+      await expect(pe).rejects.toThrow(GooseProtocolError);
+
       const callPrivate = (client as unknown as {
         call: (m: string, p: unknown) => Promise<unknown>;
       }).call.bind(client);
       const before = peer.sent.length;
-      expect(() => callPrivate("session/set_config_option", { sessionId: "sess-1", configId: "provider", value: "x" })).toThrow(
-        /only model/,
-      );
+      for (const disallowed of ["mode", "thinking_effort", "extensions"]) {
+        expect(() => callPrivate("session/set_config_option", { sessionId: "sess-1", configId: disallowed, value: "x" })).toThrow(
+          /only model, provider/,
+        );
+      }
       expect(peer.sent.length).toBe(before);
+    });
+
+    it("lists models via _honk/model/list and parses defensively", async () => {
+      const peer = new FakePeer();
+      autoHandshake(peer);
+      const client = makeClient(peer);
+      await client.connect();
+
+      const p1 = client.listModels("sess-1");
+      const s1 = peer.lastOf("_honk/model/list")!;
+      expect(s1.params).toEqual({ sessionId: "sess-1", allProviders: true });
+      peer.reply(s1.id, {
+        provider: "gcp_vertex_ai",
+        current: "claude-opus-5-5",
+        models: [
+          { id: "claude-opus-5-5", name: "Claude Opus 5.5", source: "models-file", provider: "gcp_vertex_ai" },
+          { id: "gpt-5.4", name: "GPT 5.4", source: "models-file", provider: "codex_lb" },
+          null,
+          { id: "", name: "Empty" },
+          "not-an-object",
+          { id: "gemini-4-neon" },
+        ],
+      });
+      await expect(p1).resolves.toEqual({
+        provider: "gcp_vertex_ai",
+        current: "claude-opus-5-5",
+        models: [
+          { id: "claude-opus-5-5", name: "Claude Opus 5.5", source: "models-file", provider: "gcp_vertex_ai" },
+          { id: "gpt-5.4", name: "GPT 5.4", source: "models-file", provider: "codex_lb" },
+          { id: "gemini-4-neon", name: "gemini-4-neon", source: "", provider: null },
+        ],
+      });
+
+      const p2 = client.listModels("sess-1", { allProviders: false });
+      const s2 = peer.lastOf("_honk/model/list")!;
+      expect(s2.params).toEqual({ sessionId: "sess-1", allProviders: false });
+      peer.reply(s2.id, {
+        provider: null,
+        current: null,
+        models: [],
+        warning: "models-file unreadable",
+      });
+      await expect(p2).resolves.toEqual({
+        provider: null,
+        current: null,
+        models: [],
+        warning: "models-file unreadable",
+      });
+
+      const p3 = client.listModels("sess-1");
+      peer.replyError(peer.lastOf("_honk/model/list")!.id, -32601, "method not found");
+      await expect(p3).rejects.toThrow(GooseProtocolError);
     });
 
     it("has no method that looks like tool execution", () => {

@@ -69,6 +69,7 @@ import { resolveModelHolder } from "./goose/model-hold.js";
 import { GooseRunnerRegistry, GooseSessionRunner } from "./goose/session-runner.js";
 import { recoverGooseTurns } from "./goose/recover-inflight.js";
 import { executeGooseKill } from "./goose/kill-control.js";
+import { executeGooseModelList, executeGooseModelSet } from "./goose/model-control.js";
 import { startSessionReaper } from "./session-reaper";
 import { runPullInboxMaintenance } from "./pull-inbox-maintenance";
 import type { ChatEntity } from "./chat-message";
@@ -226,12 +227,12 @@ if (!canLaunchGoose) {
 
 /**
  * Handles a control command (/kill, /interrupt, /compact, /mcp, /model).
- * OpenCode has been retired, so only goose-acp /kill is executed; everything
- * else receives an explicit refusal reply.
+ * OpenCode has been retired, so only goose-acp /kill and /model are executed;
+ * everything else receives an explicit refusal reply.
  */
 async function handleControlCommand(
   command: "kill" | "interrupt" | "compact" | "mcp" | "model",
-  msg: { sessionId: string; commandId: string; chatId: string; messageThreadId?: number | null },
+  msg: { sessionId: string; commandId: string; chatId: string; messageThreadId?: number | null; model?: string },
 ): Promise<void> {
   const verdict = gooseControlVerdict(command, msg.sessionId, {
     backendKindOf: (id) => storage.sessions.get(id)?.backendKind,
@@ -247,6 +248,33 @@ async function handleControlCommand(
       poller,
       reply,
     });
+    return;
+  }
+  if (verdict.kind === "model") {
+    const createClient = (url: string, token?: string) =>
+      new GooseAcpClient({
+        url,
+        transportFactory: webSocketTransport(token),
+        log: (m, f) => console.log(`[goose-model] ${m}`, f ?? ""),
+      });
+    if (msg.model !== undefined) {
+      await executeGooseModelSet(msg.sessionId, msg.model, {
+        storage,
+        createClient,
+        defaultAcpToken: config.gooseAcpToken,
+        holdModel: resolveModelHolder(config.modelSwitchBin, { notePrefix: "pigeon /model" }),
+        lookupGooseModel: lookupGooseSessionModel,
+        reply,
+      });
+    } else {
+      await executeGooseModelList(msg.sessionId, {
+        storage,
+        createClient,
+        defaultAcpToken: config.gooseAcpToken,
+        lookupGooseModel: lookupGooseSessionModel,
+        reply,
+      });
+    }
     return;
   }
 

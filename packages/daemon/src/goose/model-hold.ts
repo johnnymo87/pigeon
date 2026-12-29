@@ -85,14 +85,18 @@ export function fleetPairChoice(model: string): "opus" | "neon" | null {
 }
 
 /** Builds the holder from a runner; split out so tests need no binary. */
-export function createModelHolder(run: OcTagsRunner): GooseModelHolder {
+export function createModelHolder(
+  run: OcTagsRunner,
+  opts?: { notePrefix?: string },
+): GooseModelHolder {
+  const notePrefix = opts?.notePrefix ?? "pigeon /launch --model";
   return async (target, model) => {
     const choice = fleetPairChoice(model);
     // Outside the pair the switch never moves the session, so there is nothing to pin.
     if (choice === null) return null;
     const failed = (why: string) => `\u26A0\uFE0F not pinned (model-switch pin: ${why}); the fleet model switch may move it`;
     try {
-      const res = await run(["pin", target, choice, "--note", `pigeon /launch --model ${model}`, "--by", "pigeon"]);
+      const res = await run(["pin", target, choice, "--note", `${notePrefix} ${model}`, "--by", "pigeon"]);
       if (res.code === 0) return "pinned: the fleet model switch will not move it";
       return failed((res.stderr || res.stdout).trim().split("\n").pop() || `exit ${res.code}`);
     } catch (err) {
@@ -102,7 +106,10 @@ export function createModelHolder(run: OcTagsRunner): GooseModelHolder {
 }
 
 /** The production holder, resolved per launch; null where model-switch is absent. */
-export function resolveModelHolder(configured?: string): GooseModelHolder | null {
+export function resolveModelHolder(
+  configured?: string,
+  opts?: { notePrefix?: string },
+): GooseModelHolder | null {
   const bin = resolveModelSwitchBin({ ...(configured !== undefined ? { configured } : {}) });
-  return bin ? createModelHolder(createOcTagsRunner(bin, PIN_TIMEOUT_MS)) : null;
+  return bin ? createModelHolder(createOcTagsRunner(bin, PIN_TIMEOUT_MS), opts) : null;
 }

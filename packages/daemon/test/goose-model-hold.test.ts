@@ -32,6 +32,18 @@ describe("createModelHolder", () => {
     ]);
   });
 
+  it("uses a custom notePrefix when provided", async () => {
+    const seen: string[][] = [];
+    const hold = createModelHolder(
+      async (args) => { seen.push(args); return { code: 0, stdout: "", stderr: "" }; },
+      { notePrefix: "pigeon /model" },
+    );
+    expect(await hold("goose:20261229_1", "claude-opus-5-5")).toContain("pinned");
+    expect(seen).toEqual([
+      ["pin", "goose:20261229_1", "opus", "--note", "pigeon /model claude-opus-5-5", "--by", "pigeon"],
+    ]);
+  });
+
   it("does not pin a model outside the fleet pair, which the switch never moves", async () => {
     const seen: string[][] = [];
     const hold = createModelHolder(async (args) => { seen.push(args); return { code: 0, stdout: "", stderr: "" }; });

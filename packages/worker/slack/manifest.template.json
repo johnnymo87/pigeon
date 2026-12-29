@@ -65,7 +65,7 @@
         "command": "/model",
         "url": "{{BASE_URL}}/slack/{{MACHINE}}/commands",
         "description": "List models, or set the session's model",
-        "usage_hint": "[<session-id>] [<provider/model>]",
+        "usage_hint": "[<session-id>] [<model-id>]",
         "should_escape": false
       },
       {
