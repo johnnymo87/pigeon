@@ -533,6 +533,10 @@ export class TopicRenameError extends Error {
   }
 }
 
+export type EnsureTopicResult =
+  | { ok: true; chatId: string; messageThreadId: number; url: string | null; name: string | null }
+  | { ok: false; error: string };
+
 export class Poller {
   private readonly fetchFn: typeof fetch;
   private readonly healthMonitor: WorkerHealthObserver | undefined;
@@ -1109,6 +1113,83 @@ export class Poller {
       throw new TopicRenameError(response.status, errDetail);
     }
     return (await response.json()) as Record<string, unknown>;
+  }
+
+  /**
+   * Ensure a session's Slack channel exists via the worker (`POST /topics/ensure`).
+   * Deliberately NOT recorded in the worker-health monitor (same as lookupTopics and renameTopic).
+   * Never throws.
+   */
+  async ensureTopic(
+    params: { sessionId: string; dir: string; title?: string; provisional?: boolean },
+    signal?: AbortSignal,
+  ): Promise<EnsureTopicResult> {
+    try {
+      const response = await this.fetchFn(`${this.config.workerUrl}/topics/ensure`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.config.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(params),
+        ...(signal ? { signal } : {}),
+      });
+      if (!response.ok) {
+        const body = (await response.json().catch(() => null)) as {
+          error?: unknown;
+          reason?: unknown;
+          retryAfter?: unknown;
+          createError?: { description?: unknown; error?: unknown } | null;
+        } | null;
+        const errCode = typeof body?.error === "string" && body.error.length > 0 ? body.error : null;
+        if (response.status === 404 && errCode !== "unknown_session") {
+          return { ok: false, error: "worker does not support POST /topics/ensure (404)" };
+        }
+        const parts: string[] = [errCode ?? (response.statusText || `HTTP ${response.status}`)];
+        if (typeof body?.reason === "string" && body.reason.length > 0) {
+          parts.push(body.reason);
+        }
+        const createErr =
+          body?.createError && typeof body.createError === "object"
+            ? typeof body.createError.description === "string" && body.createError.description.length > 0
+              ? body.createError.description
+              : typeof body.createError.error === "string" && body.createError.error.length > 0
+                ? body.createError.error
+                : null
+            : null;
+        if (createErr) {
+          parts.push(createErr);
+        }
+        if (response.status === 429 && typeof body?.retryAfter === "number") {
+          parts.push(`retry after ${body.retryAfter}s`);
+        }
+        return { ok: false, error: parts.join(": ") };
+      }
+      const body = (await response.json().catch(() => null)) as {
+        ok?: unknown;
+        chatId?: unknown;
+        messageThreadId?: unknown;
+        url?: unknown;
+        name?: unknown;
+      } | null;
+      if (
+        !body ||
+        body.ok !== true ||
+        typeof body.chatId !== "string" ||
+        typeof body.messageThreadId !== "number"
+      ) {
+        return { ok: false, error: "unexpected response from POST /topics/ensure" };
+      }
+      return {
+        ok: true,
+        chatId: body.chatId,
+        messageThreadId: body.messageThreadId,
+        url: typeof body.url === "string" ? body.url : null,
+        name: typeof body.name === "string" ? body.name : null,
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   async sendNotification(

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { ingestGooseLaunchCommand, type GooseLaunchInput } from "../src/goose/launch-ingest";
+import {
+  ingestGooseLaunchCommand,
+  provisionalLaunchTitle,
+  type GooseLaunchInput,
+} from "../src/goose/launch-ingest";
 import { openStorageDb, type StorageDb } from "../src/storage/database";
 import { GOOSE_BACKEND_KIND } from "../src/goose/backend-kind";
 import type { Reachability } from "../src/goose/preflight";
@@ -551,6 +555,198 @@ describe("ingestGooseLaunchCommand --model", () => {
     expect(h.prompted).toHaveLength(1);
     expect(h.replies[0]).toContain("goose session started");
     expect(h.replies[0]).toContain("model pin failed: boom");
+    h.storage.db.close();
+  });
+});
+
+describe("provisionalLaunchTitle (pigeon-ailu)", () => {
+  it("keeps short prompts and collapses whitespace", () => {
+    expect(provisionalLaunchTitle("fix the login bug")).toBe("fix the login bug");
+    expect(provisionalLaunchTitle("  fix\n\tthe   login\r\nbug  ")).toBe("fix the login bug");
+  });
+
+  it("returns empty string for empty or whitespace-only prompts", () => {
+    expect(provisionalLaunchTitle("")).toBe("");
+    expect(provisionalLaunchTitle("   \n\t  ")).toBe("");
+  });
+
+  it("replaces middle-dot separator with hyphen separator", () => {
+    expect(provisionalLaunchTitle("alpha · beta · gamma")).toBe("alpha - beta - gamma");
+  });
+
+  it("clamps long prompts at word boundary >= 20 without ellipsis", () => {
+    const prompt = "investigate the intermittent database connection timeout in production worker";
+    const out = provisionalLaunchTitle(prompt);
+    expect(out.length).toBeLessThanOrEqual(48);
+    expect(out.endsWith("…")).toBe(false);
+    expect(out).toBe("investigate the intermittent database connection");
+  });
+
+  it("hard-clamps without splitting a word when no space is at index >= 20", () => {
+    const longWord = "a".repeat(60);
+    expect(provisionalLaunchTitle(longWord)).toBe("a".repeat(48));
+    const earlySpace = "short " + "x".repeat(60);
+    expect(provisionalLaunchTitle(earlySpace)).toBe(("short " + "x".repeat(60)).slice(0, 48));
+  });
+
+  it("is surrogate-safe when clamping near an emoji", () => {
+    // 47 ASCII chars + 1 surrogate pair (2 code units) = 49 code units total.
+    const prompt = "a".repeat(47) + "🚀done";
+    const out = provisionalLaunchTitle(prompt);
+    expect(out).toBe("a".repeat(47));
+    expect(out.length).toBe(47);
+  });
+});
+
+describe("ingestGooseLaunchCommand channel creation (pigeon-ailu)", () => {
+  it("ensures the Slack channel after session start and deliver, with Open channel button", async () => {
+    const order: string[] = [];
+    const sentButtons: Array<Array<Array<{ text: string; url: string }>> | undefined> = [];
+    const ensureTopic = vi.fn(async (params: { sessionId: string; dir: string; title?: string; provisional?: boolean }) => {
+      order.push("ensureTopic");
+      expect(params).toEqual({
+        sessionId: "gse_fixed",
+        dir: "/tmp/proj",
+        title: provisionalLaunchTitle("fix\nthe\tthing · fast"),
+        provisional: true,
+      });
+      return {
+        ok: true as const,
+        chatId: "slack:T1",
+        messageThreadId: 1099511627777,
+        url: "https://ws.slack.com/archives/C999",
+        name: "fix the thing - fast · /tmp/proj",
+      };
+    });
+    const h = harness({
+      prompt: "fix\nthe\tthing · fast",
+      onSessionStart: async () => { order.push("onSessionStart"); },
+      runnerFor: () => ({
+        deliver: async () => {
+          order.push("deliver");
+          return { ok: true as const };
+        },
+      }),
+      ensureTopic,
+      sendChatReply: async (_chat, text, _entities, urlButtons) => {
+        h.replies.push(text);
+        sentButtons.push(urlButtons);
+      },
+    });
+    await ingestGooseLaunchCommand(h.input);
+    expect(order).toEqual(["onSessionStart", "deliver", "ensureTopic"]);
+    expect(ensureTopic).toHaveBeenCalledTimes(1);
+    expect(h.replies[0]).toContain("Channel is ready");
+    expect(h.replies[0]).not.toContain("⚠️");
+    expect(sentButtons).toEqual([[[{ text: "Open channel", url: "https://ws.slack.com/archives/C999" }]]]);
+    h.storage.db.close();
+  });
+
+  it("reports channel ready without button when ensureTopic returns url: null", async () => {
+    const sentButtons: unknown[] = [];
+    const h = harness({
+      ensureTopic: async () => ({
+        ok: true as const,
+        chatId: "slack:T1",
+        messageThreadId: 42,
+        url: null,
+        name: null,
+      }),
+      sendChatReply: async (_chat, text, _entities, urlButtons) => {
+        h.replies.push(text);
+        sentButtons.push(urlButtons);
+      },
+    });
+    await ingestGooseLaunchCommand(h.input);
+    expect(h.replies[0]).toContain("Channel is ready");
+    expect(sentButtons).toEqual([undefined]);
+    h.storage.db.close();
+  });
+
+  it("warns loudly and still succeeds when ensureTopic returns ok: false", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sentButtons: unknown[] = [];
+    try {
+      const h = harness({
+        ensureTopic: async () => ({ ok: false as const, error: "rate_limited: retry after 10s" }),
+        sendChatReply: async (_chat, text, _entities, urlButtons) => {
+          h.replies.push(text);
+          sentButtons.push(urlButtons);
+        },
+      });
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("goose session started");
+      expect(h.replies[0]).toContain(
+        "⚠️ Could not create Slack channel now (rate_limited: retry after 10s). It will be created when the first turn ends.",
+      );
+      expect(h.replies[0]).toContain("You'll get a message when the turn ends.");
+      expect(sentButtons).toEqual([undefined]);
+      expect(warn).toHaveBeenCalled();
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("warns loudly and still succeeds when ensureTopic throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        ensureTopic: async () => { throw new Error("socket closed"); },
+      });
+      await expect(ingestGooseLaunchCommand(h.input)).resolves.toBeUndefined();
+      expect(h.replies[0]).toContain("goose session started");
+      expect(h.replies[0]).toContain("⚠️ Could not create Slack channel now (socket closed).");
+      expect(warn).toHaveBeenCalled();
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("aborts signal on timeout and still succeeds", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let aborted = false;
+    try {
+      const h = harness({
+        channelTimeoutMs: 25,
+        ensureTopic: async (_params, signal) =>
+          new Promise((_resolve, reject) => {
+            signal?.addEventListener("abort", () => {
+              aborted = true;
+              reject(new Error("aborted"));
+            });
+          }),
+      });
+      await expect(ingestGooseLaunchCommand(h.input)).resolves.toBeUndefined();
+      expect(aborted).toBe(true);
+      expect(h.replies[0]).toContain("goose session started");
+      expect(h.replies[0]).toContain("⚠️ Could not create Slack channel now (");
+      expect(h.replies[0]).toContain("25ms");
+      expect(warn).toHaveBeenCalled();
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("does not call ensureTopic when deliver fails", async () => {
+    const ensureTopic = vi.fn(async () => ({
+      ok: true as const,
+      chatId: "slack:T1",
+      messageThreadId: 1,
+      url: "https://ws.slack.com/archives/C1",
+      name: "x",
+    }));
+    const h = harness({
+      runnerFor: () => ({
+        deliver: async () => ({ ok: false as const, error: "busy" }),
+      }),
+      ensureTopic,
+    });
+    await ingestGooseLaunchCommand(h.input);
+    expect(ensureTopic).not.toHaveBeenCalled();
     h.storage.db.close();
   });
 });

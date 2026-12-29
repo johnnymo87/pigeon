@@ -24,7 +24,11 @@ export const COMMAND_REPLY_REQUEST_TIMEOUT_MS = 35_000;
 export type CommandReplySender = (
   chatId: string,
   text: string,
-  opts: { entities?: ChatEntity[]; messageThreadId: number | undefined },
+  opts: {
+    entities?: ChatEntity[];
+    messageThreadId: number | undefined;
+    urlButtons?: Array<Array<{ text: string; url: string }>>;
+  },
 ) => Promise<void>;
 
 export interface CommandReplyLogger {
@@ -47,16 +51,27 @@ export function createCommandReplySender(
       return;
     }
     try {
-      const out = await client.sendMessage(
+      const hasUrlButtons = Boolean(opts.urlButtons && opts.urlButtons.length > 0);
+      const baseBody = {
+        chatId,
+        text,
+        ...(opts.entities && opts.entities.length > 0 ? { entities: opts.entities } : {}),
+        ...(opts.messageThreadId !== undefined ? { messageThreadId: opts.messageThreadId } : {}),
+        timeoutMs: COMMAND_REPLY_TIMEOUT_MS,
+      };
+      let out = await client.sendMessage(
         {
-          chatId,
-          text,
-          ...(opts.entities && opts.entities.length > 0 ? { entities: opts.entities } : {}),
-          ...(opts.messageThreadId !== undefined ? { messageThreadId: opts.messageThreadId } : {}),
-          timeoutMs: COMMAND_REPLY_TIMEOUT_MS,
+          ...baseBody,
+          ...(hasUrlButtons ? { urlButtons: opts.urlButtons } : {}),
         },
         { timeoutMs: COMMAND_REPLY_REQUEST_TIMEOUT_MS },
       );
+      if (out.kind === "chat_rejected" && out.status === 400 && hasUrlButtons) {
+        log.warn(
+          `[pigeon-daemon] command reply with urlButtons rejected by the chat (400 ${(out.description ?? "").slice(0, 500)}); retrying without urlButtons`,
+        );
+        out = await client.sendMessage(baseBody, { timeoutMs: COMMAND_REPLY_REQUEST_TIMEOUT_MS });
+      }
       if (out.kind === "sent") return;
       if (out.kind === "chat_rejected") {
         // The description, not just the status. the chat answers an over-long message, a

@@ -595,6 +595,7 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
           }
 
           if (servable.backend === "goose" && gooseRunners && config.gooseAcpUrl) {
+            const launchPoller = poller;
             await ingestGooseLaunchCommand({
               commandId: msg.commandId,
               directory: msg.directory,
@@ -632,6 +633,7 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
               // opens its TUI (honk-9qf.30). Wrapped so autoAttach's optional
               // `spawn` parameter is never handed anything.
               autoAttach: (target) => autoAttach(target),
+              ...(launchPoller ? { ensureTopic: (params, signal) => launchPoller.ensureTopic(params, signal) } : {}),
               sendChatReply: reply,
             });
             return;

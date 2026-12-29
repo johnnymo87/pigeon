@@ -62,4 +62,45 @@ describe("command replies via the worker", () => {
     await send("-100", "x", { messageThreadId: undefined });
     expect(log.warn).toHaveBeenCalledTimes(1);
   });
+
+  it("forwards urlButtons when non-empty and omits them when empty", async () => {
+    const buttons = [[{ text: "Open channel", url: "https://example.slack.com/archives/C123" }]];
+    const { fetchFn, send, log } = setup(() => Response.json({ ok: true, messageId: 3 }));
+    await send("-100", "hello", { messageThreadId: 4, urlButtons: buttons });
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]!.body))).toMatchObject({
+      urlButtons: buttons,
+    });
+    await send("-100", "hello", { messageThreadId: 4, urlButtons: [] });
+    expect(JSON.parse(String(fetchFn.mock.calls[1]![1]!.body))).not.toHaveProperty("urlButtons");
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it("retries once without urlButtons when the chat rejects with 400", async () => {
+    const buttons = [[{ text: "Open channel", url: "https://example.slack.com/archives/C123" }]];
+    let calls = 0;
+    const { fetchFn, send, log } = setup(() => {
+      calls++;
+      if (calls === 1) {
+        return Response.json({ ok: false, provider: { status: 400, description: "invalid_blocks" } });
+      }
+      return Response.json({ ok: true, messageId: 9 });
+    });
+    await send("-100", "launched", { messageThreadId: 4, urlButtons: buttons });
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]!.body))).toHaveProperty("urlButtons", buttons);
+    expect(JSON.parse(String(fetchFn.mock.calls[1]![1]!.body))).not.toHaveProperty("urlButtons");
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(String(log.warn.mock.calls[0]![0])).toContain("retrying without urlButtons");
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it("does not retry without urlButtons on a non-400 chat rejection", async () => {
+    const buttons = [[{ text: "Open channel", url: "https://example.slack.com/archives/C123" }]];
+    const { fetchFn, send, log } = setup(() =>
+      Response.json({ ok: false, provider: { status: 429, description: "ratelimited" } }),
+    );
+    await send("-100", "launched", { messageThreadId: 4, urlButtons: buttons });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(log.warn).toHaveBeenCalledTimes(1);
+  });
 });
