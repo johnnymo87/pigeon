@@ -2052,3 +2052,140 @@ describe("Poller.listRemoteSessions() (pigeon-k0qn.9)", () => {
     ).rejects.toThrow(/malformed/);
   });
 });
+
+describe("Poller.ensureTopic() (pigeon-ailu)", () => {
+  const mk = (
+    handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
+    healthMonitor?: { record: ReturnType<typeof vi.fn> },
+  ) => {
+    const fetchFn = vi.fn(handler);
+    return {
+      fetchFn,
+      poller: new Poller(BASE_CONFIG, makeCallbacks(), {
+        fetchFn: fetchFn as unknown as typeof fetch,
+        ...(healthMonitor ? { healthMonitor: healthMonitor as unknown as import("../src/worker/worker-health").WorkerHealthMonitor } : {}),
+      }),
+    };
+  };
+
+  it("POSTs /topics/ensure with auth and returns ok result without recording healthMonitor", async () => {
+    const healthMonitor = { record: vi.fn() };
+    const { fetchFn, poller } = mk(
+      () =>
+        Response.json({
+          ok: true,
+          chatId: "slack:T1",
+          messageThreadId: 1099511627777,
+          url: "https://ws.slack.com/archives/C123",
+          name: "fix bug · ~/proj",
+        }),
+      healthMonitor,
+    );
+    const signal = new AbortController().signal;
+    const res = await poller.ensureTopic(
+      { sessionId: "gse_1", dir: "/home/dev/proj", title: "fix bug", provisional: true },
+      signal,
+    );
+    expect(res).toEqual({
+      ok: true,
+      chatId: "slack:T1",
+      messageThreadId: 1099511627777,
+      url: "https://ws.slack.com/archives/C123",
+      name: "fix bug · ~/proj",
+    });
+    const [url, init] = fetchFn.mock.calls[0]!;
+    expect(url).toBe("http://localhost:8787/topics/ensure");
+    expect(init?.method).toBe("POST");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer test-key");
+    expect((init?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+    expect(init?.signal).toBe(signal);
+    expect(JSON.parse(String(init?.body))).toEqual({
+      sessionId: "gse_1",
+      dir: "/home/dev/proj",
+      title: "fix bug",
+      provisional: true,
+    });
+    expect(healthMonitor.record).not.toHaveBeenCalled();
+  });
+
+  it("returns null url/name when omitted on 200 and rejects malformed 200 bodies", async () => {
+    const okRes = await mk(() =>
+      Response.json({ ok: true, chatId: "slack:T1", messageThreadId: 42 }),
+    ).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(okRes).toEqual({ ok: true, chatId: "slack:T1", messageThreadId: 42, url: null, name: null });
+
+    const badRes = await mk(() =>
+      Response.json({ ok: true, chatId: 123, messageThreadId: "x" }),
+    ).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(badRes).toEqual({ ok: false, error: "unexpected response from POST /topics/ensure" });
+  });
+
+  it("formats 502 topic_unavailable with reason and provider createError", async () => {
+    const res1 = await mk(() =>
+      Response.json(
+        {
+          ok: false,
+          error: "topic_unavailable",
+          reason: "create_failed",
+          createError: { description: "name_taken" },
+        },
+        { status: 502 },
+      ),
+    ).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(res1.ok).toBe(false);
+    if (!res1.ok) {
+      expect(res1.error).toContain("topic_unavailable");
+      expect(res1.error).toContain("create_failed");
+      expect(res1.error).toContain("name_taken");
+    }
+
+    const res2 = await mk(() =>
+      Response.json(
+        {
+          ok: false,
+          error: "topic_unavailable",
+          reason: "create_failed",
+          createError: { error: "slack_500" },
+        },
+        { status: 502 },
+      ),
+    ).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(res2.ok).toBe(false);
+    if (!res2.ok) {
+      expect(res2.error).toContain("slack_500");
+    }
+  });
+
+  it("formats 429 rate_limited including retryAfter", async () => {
+    const res = await mk(() =>
+      Response.json({ ok: false, error: "rate_limited", retryAfter: 17 }, { status: 429 }),
+    ).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("rate_limited");
+      expect(res.error).toContain("17");
+    }
+  });
+
+  it("distinguishes 404 old worker from 404 unknown_session", async () => {
+    const oldWorker = await mk(() => new Response("Not Found", { status: 404 })).poller.ensureTopic({
+      sessionId: "gse_1",
+      dir: "/tmp",
+    });
+    expect(oldWorker).toEqual({ ok: false, error: "worker does not support POST /topics/ensure (404)" });
+
+    const unknownSession = await mk(() =>
+      Response.json({ error: "unknown_session" }, { status: 404 }),
+    ).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(unknownSession).toEqual({ ok: false, error: "unknown_session" });
+  });
+
+  it("catches network errors without throwing and does not touch healthMonitor", async () => {
+    const healthMonitor = { record: vi.fn() };
+    const res = await mk(() => {
+      throw new TypeError("fetch failed");
+    }, healthMonitor).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
+    expect(res).toEqual({ ok: false, error: "fetch failed" });
+    expect(healthMonitor.record).not.toHaveBeenCalled();
+  });
+});

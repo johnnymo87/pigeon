@@ -1,6 +1,7 @@
 import { ChatMessageBuilder, type ChatEntity } from "../chat-message.js";
 import { expandShorthand, resolveHome, tagLaunchedSession } from "../worker/launch-ingest.js";
 import type { OcTagsRunner } from "../worker/oc-tags.js";
+import type { EnsureTopicResult } from "../worker/poller.js";
 import { registerGooseSession, type GooseSessionStore } from "./register-session.js";
 import { classifyReachability, type Reachability } from "./preflight.js";
 import type { SessionRecord } from "../storage/types.js";
@@ -85,7 +86,19 @@ export interface GooseLaunchInput {
    * thing the whole module is arranged to prevent. The production sender
    * swallows send failures; see createChatReplySender.
    */
-  sendChatReply: (chatId: string, text: string, entities?: ChatEntity[]) => Promise<void>;
+  sendChatReply: (
+    chatId: string,
+    text: string,
+    entities?: ChatEntity[],
+    urlButtons?: Array<Array<{ text: string; url: string }>>,
+  ) => Promise<void>;
+  /** Ensures the new session's Slack channel exists right after launch. */
+  ensureTopic?: (
+    params: { sessionId: string; dir: string; title?: string; provisional?: boolean },
+    signal?: AbortSignal,
+  ) => Promise<EnsureTopicResult>;
+  /** Bound on the ensureTopic call. */
+  channelTimeoutMs?: number;
   now?: () => number;
   /** Bound on the two mint calls. See the file header. */
   mintTimeoutMs?: number;
@@ -136,6 +149,22 @@ export interface GooseLaunchInput {
  * may legitimately take minutes. Opening a session is not a turn.
  */
 const MINT_TIMEOUT_MS = 10_000;
+const CHANNEL_TIMEOUT_MS = 10_000;
+const MAX_PROVISIONAL_LAUNCH_TITLE_LEN = 48;
+
+export function provisionalLaunchTitle(prompt: string): string {
+  const cleaned = prompt.replace(/\s+/g, " ").trim().replace(/ · /g, " - ");
+  if (!cleaned) return "";
+  if (cleaned.length <= MAX_PROVISIONAL_LAUNCH_TITLE_LEN) return cleaned;
+  let end = MAX_PROVISIONAL_LAUNCH_TITLE_LEN;
+  if (cleaned[end] !== " ") {
+    const lastSpace = cleaned.lastIndexOf(" ", end - 1);
+    if (lastSpace >= 20) end = lastSpace;
+  }
+  const lastCode = cleaned.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) end -= 1;
+  return cleaned.slice(0, end).trimEnd();
+}
 
 /** Rejects if `p` has not settled within `ms`. Does not cancel `p`. */
 async function withDeadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
@@ -325,6 +354,58 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
     failure = `starting its first turn failed: ${err instanceof Error ? err.message : String(err)}`;
   }
 
+  let channelUrl: string | null = null;
+  let channelWarning: string | null = null;
+  let channelReady = false;
+  if (failure === undefined && sessionId !== undefined && input.ensureTopic) {
+    const channelTimeoutMs = input.channelTimeoutMs ?? CHANNEL_TIMEOUT_MS;
+    let timedOut = false;
+    try {
+      // Do NOT abort the HTTP request on timeout: aborting disconnects the
+      // client and lets Cloudflare cancel the worker mid-create after Slack
+      // created the channel but before D1 finalize(), which would orphan the
+      // channel and cause the lazy first-turn path to create a second one.
+      // Instead, stop waiting here so the poller stays responsive while the
+      // in-flight worker call finishes finalizing in the background.
+      const p = input.ensureTopic({
+        sessionId,
+        dir: directory,
+        title: provisionalLaunchTitle(input.prompt),
+        provisional: true,
+      });
+      p.catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let res: EnsureTopicResult;
+      try {
+        res = await Promise.race([
+          p,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              reject(new Error(`timed out after ${channelTimeoutMs}ms`));
+            }, channelTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (res.ok) {
+        channelReady = true;
+        channelUrl = res.url;
+      } else {
+        const reason = res.error || "unknown error";
+        console.warn(`[goose-launch] commandId=${input.commandId} ensureTopic failed for ${sessionId}: ${reason}`);
+        channelWarning = `Could not create Slack channel now (${reason}). It will be created when the first turn ends.`;
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn(`[goose-launch] commandId=${input.commandId} ensureTopic error for ${sessionId}: ${reason}`);
+      channelWarning = timedOut
+        ? `Slack is slow (${reason}); the channel may still appear shortly, otherwise it will be created when the first turn ends.`
+        : `Could not create Slack channel now (${reason}). It will be created when the first turn ends.`;
+    }
+  }
+
   // Open it in honk chat once the first prompt is in, as the opencode path
   // opens its TUI. `deliver` returned without waiting for the turn, so the tab
   // opens while the turn runs. Before tagging, which can take seconds, and
@@ -392,13 +473,21 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       if (holdLine) builder.append(` (${holdLine})`);
     }
     if (tagLine) builder.append(`\n\u{1F3F7} ${tagLine}`);
+    if (channelWarning) builder.append(`\n\u26A0\uFE0F ${channelWarning}`);
+    const closingLine = channelReady
+      ? "\n\nChannel is ready \u2014 you can write there while the first turn runs."
+      : "\n\nYou'll get a message when the turn ends.";
     const msg = builder
       // Deliberately NOT the opencode path's "the pigeon plugin will notify
       // you": goose has no plugin, which is the whole reason this path exists.
       // The runner reports the turn instead.
-      .append("\n\nYou'll get a message when the turn ends.")
+      .append(closingLine)
       .build();
-    await sendChatReply(chatId, msg.text, msg.entities);
+    if (channelUrl) {
+      await sendChatReply(chatId, msg.text, msg.entities, [[{ text: "Open channel", url: channelUrl }]]);
+    } else {
+      await sendChatReply(chatId, msg.text, msg.entities);
+    }
   } catch (err) {
     // Last resort. The session exists and is registered either way; losing the
     // confirmation is survivable, redelivering the launch is not.

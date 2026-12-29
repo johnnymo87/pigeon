@@ -56,4 +56,23 @@ describe("createChatReplySender", () => {
       messageThreadId: 64003,
     });
   });
+
+  it("(d) forwards urlButtons when non-empty and omits them when empty", async () => {
+    const mockSend = vi.fn().mockResolvedValue(undefined) as unknown as SendChatMessageFn;
+    const replySender = createChatReplySender(mockSend, { messageThreadId: 64003 });
+    const urlButtons = [[{ text: "Open channel", url: "https://example.slack.com/archives/C123" }]];
+
+    await replySender("chat-123", "hello buttons", undefined, urlButtons);
+    expect(mockSend).toHaveBeenLastCalledWith("chat-123", "hello buttons", {
+      entities: undefined,
+      messageThreadId: 64003,
+      urlButtons,
+    });
+
+    await replySender("chat-123", "hello empty", undefined, []);
+    expect(mockSend).toHaveBeenLastCalledWith("chat-123", "hello empty", {
+      entities: undefined,
+      messageThreadId: 64003,
+    });
+  });
 });
