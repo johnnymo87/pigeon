@@ -166,22 +166,14 @@ export function provisionalLaunchTitle(prompt: string): string {
   return cleaned.slice(0, end).trimEnd();
 }
 
-/** Rejects if `p` has not settled within `ms`. Calls `onTimeout` if provided. */
-async function withDeadline<T>(
-  p: Promise<T>,
-  ms: number,
-  what: string,
-  onTimeout?: () => void,
-): Promise<T> {
+/** Rejects if `p` has not settled within `ms`. Does not cancel `p`. */
+async function withDeadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       p,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          onTimeout?.();
-          reject(new Error(`goose ${what} did not answer within ${ms}ms`));
-        }, ms);
+        timer = setTimeout(() => reject(new Error(`goose ${what} did not answer within ${ms}ms`)), ms);
       }),
     ]);
   } finally {
@@ -366,21 +358,37 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
   let channelWarning: string | null = null;
   let channelReady = false;
   if (failure === undefined && sessionId !== undefined && input.ensureTopic) {
-    const ac = new AbortController();
+    const channelTimeoutMs = input.channelTimeoutMs ?? CHANNEL_TIMEOUT_MS;
+    let timedOut = false;
     try {
-      const p = input.ensureTopic(
-        {
-          sessionId,
-          dir: directory,
-          title: provisionalLaunchTitle(input.prompt),
-          provisional: true,
-        },
-        ac.signal,
-      );
-      p.catch(() => {});
-      const res = await withDeadline(p, input.channelTimeoutMs ?? CHANNEL_TIMEOUT_MS, "channel ensure", () => {
-        ac.abort();
+      // Do NOT abort the HTTP request on timeout: aborting disconnects the
+      // client and lets Cloudflare cancel the worker mid-create after Slack
+      // created the channel but before D1 finalize(), which would orphan the
+      // channel and cause the lazy first-turn path to create a second one.
+      // Instead, stop waiting here so the poller stays responsive while the
+      // in-flight worker call finishes finalizing in the background.
+      const p = input.ensureTopic({
+        sessionId,
+        dir: directory,
+        title: provisionalLaunchTitle(input.prompt),
+        provisional: true,
       });
+      p.catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let res: EnsureTopicResult;
+      try {
+        res = await Promise.race([
+          p,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              reject(new Error(`timed out after ${channelTimeoutMs}ms`));
+            }, channelTimeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       if (res.ok) {
         channelReady = true;
         channelUrl = res.url;
@@ -392,7 +400,9 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       console.warn(`[goose-launch] commandId=${input.commandId} ensureTopic error for ${sessionId}: ${reason}`);
-      channelWarning = `Could not create Slack channel now (${reason}). It will be created when the first turn ends.`;
+      channelWarning = timedOut
+        ? `Slack is slow (${reason}); the channel may still appear shortly, otherwise it will be created when the first turn ends.`
+        : `Could not create Slack channel now (${reason}). It will be created when the first turn ends.`;
     }
   }
 

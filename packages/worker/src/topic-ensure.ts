@@ -10,6 +10,7 @@ export async function handleTopicEnsure(
   db: D1Database,
   env: Env,
   request: Request,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
   const principal = await authenticate(request, env);
   if (!principal) {
@@ -91,7 +92,10 @@ export async function handleTopicEnsure(
     }
 
     const chatId = slackChatId(ws);
-    const res = await resolveTopic(db, {
+    // Keep resolveTopic alive under waitUntil if the caller disconnects mid-create
+    // (e.g. daemon timeout or restart), so a Slack channel created before disconnect
+    // still finalizes its D1 row instead of leaving an orphan that causes a duplicate.
+    const resolvePromise = resolveTopic(db, {
       sessionId,
       machineId: session.machine_id,
       chatId,
@@ -100,6 +104,8 @@ export async function handleTopicEnsure(
       provisional,
       env,
     });
+    ctx?.waitUntil(resolvePromise.then(() => undefined, () => undefined));
+    const res = await resolvePromise;
 
     if (!res.ok) {
       return Response.json(

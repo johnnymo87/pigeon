@@ -6,6 +6,7 @@ import { clearCredentialCache, sha256Hex } from "../src/credentials";
 import { extractDirFromTopicName, getBySession } from "../src/topics";
 import * as topicManager from "../src/topic-manager";
 import { resolveTopic } from "../src/topic-manager";
+import { handleTopicEnsure } from "../src/topic-ensure";
 import { currentDirSuffix } from "../src/topic-rename";
 import { slackChatId } from "../src/chat/slack-config";
 import {
@@ -474,5 +475,34 @@ describe("POST /topics/ensure", () => {
       throw new Error(`unexpected resolveTopic result: ${JSON.stringify(resolveRes)}`);
     }
     expect(fs.created).toHaveLength(1);
+  });
+
+  it("registers resolveTopic with ctx.waitUntil so client disconnect cannot cancel mid-create", async () => {
+    fakeSlack();
+    const sessionId = `gse_waituntil_${stamp()}`;
+    await seedSession(sessionId, machineA.machineId);
+
+    const waited: Array<Promise<unknown>> = [];
+    const req = new Request("https://worker.test/topics/ensure", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${machineA.key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        sessionId,
+        dir: "/home/dev/projects/pigeon",
+        title: "waituntil check",
+        provisional: true,
+      }),
+    });
+    const res = await handleTopicEnsure(env.DB, testEnv, req, {
+      waitUntil: (p) => {
+        waited.push(p);
+      },
+    });
+    expect(res.status).toBe(200);
+    expect(waited).toHaveLength(1);
+    await expect(waited[0]).resolves.toBeUndefined();
   });
 });

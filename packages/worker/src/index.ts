@@ -107,7 +107,7 @@ export default {
 
         // Topics
         if (path === "/topics/ensure" && method === "POST") {
-          return handleTopicEnsure(db, env, request);
+          return handleTopicEnsure(db, env, request, ctx);
         }
         if (path === "/topics/lookup" && method === "POST") {
           return handleTopicLookup(db, env, request);

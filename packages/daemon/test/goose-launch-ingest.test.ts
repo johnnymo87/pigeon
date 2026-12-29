@@ -705,25 +705,23 @@ describe("ingestGooseLaunchCommand channel creation (pigeon-ailu)", () => {
     }
   });
 
-  it("aborts signal on timeout and still succeeds", async () => {
+  it("stops waiting on timeout without aborting the in-flight request and still succeeds", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    let aborted = false;
+    let receivedSignal: AbortSignal | undefined;
     try {
       const h = harness({
         channelTimeoutMs: 25,
-        ensureTopic: async (_params, signal) =>
-          new Promise((_resolve, reject) => {
-            signal?.addEventListener("abort", () => {
-              aborted = true;
-              reject(new Error("aborted"));
-            });
-          }),
+        ensureTopic: async (_params, signal) => {
+          receivedSignal = signal;
+          return new Promise(() => {
+            // Never settles within the 25ms wait; stays in flight without abort.
+          });
+        },
       });
       await expect(ingestGooseLaunchCommand(h.input)).resolves.toBeUndefined();
-      expect(aborted).toBe(true);
+      expect(receivedSignal).toBeUndefined();
       expect(h.replies[0]).toContain("goose session started");
-      expect(h.replies[0]).toContain("⚠️ Could not create Slack channel now (");
-      expect(h.replies[0]).toContain("25ms");
+      expect(h.replies[0]).toContain("⚠️ Slack is slow (timed out after 25ms); the channel may still appear shortly, otherwise it will be created when the first turn ends.");
       expect(warn).toHaveBeenCalled();
       h.storage.db.close();
     } finally {
