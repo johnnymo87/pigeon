@@ -8,6 +8,7 @@ import { handleMediaUpload, handleMediaGet, cleanupExpiredMedia } from "./media"
 import { handlePollNext, handleAckCommand } from "./poll";
 import { cleanupCommands, checkSessionHighWaterAlert, sweepStaleSessions } from "./d1-ops";
 import { runTopicReaper, shouldCloseOrphans } from "./topic-reaper";
+import { handleTopicEnsure } from "./topic-ensure";
 import { handleTopicLookup } from "./topic-lookup";
 import { handleTopicRename } from "./topic-rename";
 import { handleWhoami } from "./credentials";
@@ -105,6 +106,9 @@ export default {
         }
 
         // Topics
+        if (path === "/topics/ensure" && method === "POST") {
+          return handleTopicEnsure(db, env, request);
+        }
         if (path === "/topics/lookup" && method === "POST") {
           return handleTopicLookup(db, env, request);
         }

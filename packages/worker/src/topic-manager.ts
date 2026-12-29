@@ -4,9 +4,9 @@ import { isSlackChatId, transportForChat, type ChatTransport } from "./chat";
 import {
   deleteBySession,
   deleteTopicBySession,
+  extractDirFromTopicName,
   finalize,
   getBySession,
-  hasPlaceholderName,
   isPlaceholderTitle,
   markOpen,
   renameProvisional,
@@ -40,6 +40,11 @@ export interface ResolveTopicOptions {
   chatId: string;
   dir: string;
   title: string;
+  /**
+   * When true, mark a newly created topic as provisional even if `title` is non-empty,
+   * and never upgrade or clear an existing provisional topic's name on this call (pigeon-ailu).
+   */
+  provisional?: boolean;
   now?: number;
   delayFn?: (ms: number) => Promise<void>;
   ttlMs?: number;
@@ -87,16 +92,12 @@ export async function resolveTopic(
     row: TopicRow,
     messageThreadId: number,
   ): Promise<void> {
-    if (row.name_provisional !== 1 || title === "") return;
+    if (opts.provisional === true || row.name_provisional !== 1 || title === "") return;
 
-    // The provisional name IS the abbreviated directory (it is what `topicName(dir, "")`
-    // returned), so it is a sound fallback when this particular notification carries no dir.
-    // Re-abbreviating an already-abbreviated `~/...` is a no-op: topicName's regex only matches
-    // an absolute /home/<user> or /Users/<user> prefix. Two names are NOT directories and must
-    // never be fed back in: "session" (topicName's dir-less sentinel) and a backfilled
-    // `New session - <ISO> · ~/path`, which would otherwise be baked into the upgraded name.
-    const fallbackDir =
-      row.name && row.name !== "session" && !hasPlaceholderName(row.name) ? row.name : "";
+    // A provisional name is either the abbreviated directory or `<provisional title> · <dir>`,
+    // so extractDirFromTopicName safely recovers the directory when this notification carries none
+    // while ignoring "session", placeholder-prefixed names, and clamped "…" names.
+    const fallbackDir = extractDirFromTopicName(row.name, true);
     const name = topicName(opts.dir || fallbackDir, title);
 
     const chat = transportForChat(opts.chatId, slackCtx, opts.transport);
@@ -246,9 +247,10 @@ export async function resolveTopic(
   }
 
   const name = topicName(opts.dir, title);
-  // A name built without a real title is only ever the abbreviated directory, so it is eligible
-  // for exactly one automatic upgrade later (pigeon-353p).
-  const provisional = title === "";
+  // A name built without a real title, or explicitly flagged provisional by the caller
+  // (e.g. POST /topics/ensure with a launch prompt snippet), is eligible for exactly one
+  // automatic upgrade later (pigeon-353p, pigeon-ailu).
+  const provisional = opts.provisional === true || title === "";
   const now = opts.now ?? Date.now();
   const ttlMs = opts.ttlMs ?? RESERVATION_TTL_MS;
   const pollAttempts = opts.pollAttempts ?? 5;

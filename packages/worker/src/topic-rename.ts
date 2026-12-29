@@ -4,6 +4,7 @@ import { withD1, StorageError } from "./d1";
 import { failureDetails } from "./chat/failures";
 import { isSlackChatId, transportForChat } from "./chat";
 import {
+  extractDirFromTopicName,
   getBySession,
   isPlaceholderTitle,
   rename as renameTopic,
@@ -50,11 +51,7 @@ export async function editTopicName(
  * name IS the directory. A clamped name (ending in "…") may have lost its suffix, so it yields none.
  */
 export function currentDirSuffix(topic: TopicRow): string {
-  const name = topic.name ?? "";
-  if (topic.name_provisional === 1) return name === "session" ? "" : name;
-  if (name.endsWith("…")) return "";
-  const i = name.lastIndexOf(" · ");
-  return i >= 0 ? name.slice(i + " · ".length) : "";
+  return extractDirFromTopicName(topic.name, topic.name_provisional === 1);
 }
 
 export async function handleTopicRename(

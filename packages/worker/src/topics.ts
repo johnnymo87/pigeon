@@ -56,6 +56,27 @@ export function hasPlaceholderName(name: string | null | undefined): boolean {
 }
 
 /**
+ * Extract the abbreviated directory portion from a stored topic name.
+ *
+ * Handles both directory-only provisional names (`~/projects/pigeon`) and titled names
+ * (`fix auth · ~/projects/pigeon`), whether final or provisional (pigeon-ailu).
+ * Returns `""` for empty names, the `"session"` sentinel, placeholder-prefixed names,
+ * and clamped names ending in `"…"` (whose directory suffix may have been truncated).
+ */
+export function extractDirFromTopicName(
+  name: string | null | undefined,
+  isProvisional: boolean,
+): string {
+  if (!name || name === "session" || hasPlaceholderName(name) || name.endsWith("…")) {
+    return "";
+  }
+  const i = name.lastIndexOf(" · ");
+  if (i >= 0) return name.slice(i + " · ".length);
+  if (isProvisional) return name;
+  return "";
+}
+
+/**
  * Clamp `s` to at most `max` UTF-16 code units without splitting a surrogate pair.
  *
  * When the cut would land between a high and a low surrogate, the whole astral character is
