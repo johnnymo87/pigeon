@@ -1053,8 +1053,70 @@ describe("ingestGooseLaunchCommand default-model hook", () => {
       expect(h.prompted).toHaveLength(1);
       expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
       expect(h.replies[0]).toContain(
-        "⚠️ Could not set default model gemini-4-neon (unknown model gemini-4-neon); launched on goose's default.",
+        "⚠️ Could not set default model gemini-4-neon (unknown model gemini-4-neon); launched on claude-opus-5-6.",
       );
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("surfaces a stderr warning note from a zero-exit hook (e.g. stale follower fallback)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        machineId: "macbook",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({
+            kind: "ok",
+            model: "claude-opus-5-6",
+            note: "follower state stale; launching on Opus",
+          }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel: async () => {},
+          listModels: async () => ({ current: "claude-opus-5-6" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
+      expect(h.replies[0]).toContain("⚠️ Default-model hook: follower state stale; launching on Opus");
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("drops the setModel failure warning when read-back shows the hook model actually took effect", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        machineId: "cloudbox",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({ kind: "ok", model: "gemini-4-neon" }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel: async () => { throw new Error("goose set model did not answer within 5000ms"); },
+          listModels: async () => ({ current: "gemini-4-neon" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+      expect(h.replies[0]).not.toContain("⚠️");
       h.storage.db.close();
     } finally {
       warn.mockRestore();

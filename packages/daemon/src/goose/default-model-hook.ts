@@ -9,10 +9,11 @@ const execFileAsync = promisify(nodeExecFile);
 
 /**
  * Bound on running the host's default-model hook (`model-switch target`).
- * Matches MINT_TIMEOUT_MS and PIN_TIMEOUT_MS so a hung hook cannot freeze
- * the serial poller.
+ * Matches `honk launch`'s 3s bound: the poller dispatches serially, and the
+ * hook normally finishes in <100ms, so a hung hook should not stall `/kill`
+ * or `/interrupt` for 10s.
  */
-export const DEFAULT_MODEL_HOOK_TIMEOUT_MS = 10_000;
+export const DEFAULT_MODEL_HOOK_TIMEOUT_MS = 3_000;
 
 export type ResolvedDefaultModelHook =
   | { kind: "absent" }
@@ -20,7 +21,7 @@ export type ResolvedDefaultModelHook =
 
 export type DefaultModelHookOutcome =
   | { kind: "absent" }
-  | { kind: "ok"; model: string }
+  | { kind: "ok"; model: string; note?: string }
   | { kind: "failed"; reason: string };
 
 export type DefaultModelHookExec = (
@@ -136,7 +137,7 @@ export async function runDefaultModelHook(opts?: {
   const args = normalizedTag ? ["--tag", normalizedTag] : [];
 
   try {
-    const { stdout } = await exec(resolved.path, args, timeoutMs);
+    const { stdout, stderr } = await exec(resolved.path, args, timeoutMs);
     const firstLine = stdout.split(/\r?\n/)[0]?.trim() ?? "";
     if (!firstLine) {
       return { kind: "failed", reason: "hook produced no model on stdout" };
@@ -147,7 +148,8 @@ export async function runDefaultModelHook(opts?: {
         reason: `hook returned invalid goose model id ${truncate(firstLine, 80)} (contains "/")`,
       };
     }
-    return { kind: "ok", model: firstLine };
+    const note = lastNonEmptyLine(stderr);
+    return note ? { kind: "ok", model: firstLine, note } : { kind: "ok", model: firstLine };
   } catch (err) {
     return { kind: "failed", reason: describeHookError(err, resolved.path, timeoutMs) };
   }

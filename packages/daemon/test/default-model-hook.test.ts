@@ -216,6 +216,22 @@ describe("runDefaultModelHook", () => {
     expect(untagged).toEqual({ kind: "ok", model: "other-model" });
   });
 
+  it("captures last non-empty stderr line as note when hook exits 0 with warning", async () => {
+    const exec: DefaultModelHookExec = async () => ({
+      stdout: "claude-opus-5-6\n",
+      stderr: "warning line 1\nfollower state stale; launching on Opus\n",
+    });
+    const res = await runDefaultModelHook({
+      env: { HONK_DEFAULT_MODEL_CMD: "/usr/local/bin/hook" },
+      exec,
+    });
+    expect(res).toEqual({
+      kind: "ok",
+      model: "claude-opus-5-6",
+      note: "follower state stale; launching on Opus",
+    });
+  });
+
   it("reports EACCES loudly when default hook exists but is not executable", async () => {
     const home = makeTmpDir();
     const hook = path.join(home, ".config", "honk", "default-model-cmd");

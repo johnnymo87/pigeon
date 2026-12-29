@@ -328,6 +328,10 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
     const outcome = await input.resolveDefaultModel.resolve(hookTag);
     if (outcome.kind === "ok") {
       hookModel = outcome.model;
+      if (outcome.note) {
+        console.warn(`[goose-launch] commandId=${input.commandId} default-model hook note: ${outcome.note}`);
+        modelWarning = `Default-model hook: ${outcome.note}`;
+      }
     } else if (outcome.kind === "failed") {
       console.warn(`[goose-launch] commandId=${input.commandId} default-model hook failed: ${outcome.reason}`);
       modelWarning = `Default-model hook failed (${outcome.reason}); launched on goose's default.`;
@@ -402,8 +406,8 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
     // Hook-resolved default model: set before the first prompt, never pinned.
     // Any failure here warns plainly and proceeds on goose's default rather
     // than blocking the launch.
+    let hookSetError: string | undefined;
     if (hookModel !== undefined) {
-      let hookSetError: string | undefined;
       if (!client.setModel) {
         hookSetError = "this daemon's goose client cannot switch models";
       } else {
@@ -415,12 +419,18 @@ export async function ingestGooseLaunchCommand(input: GooseLaunchInput): Promise
       }
       if (hookSetError !== undefined) {
         console.warn(`[goose-launch] commandId=${input.commandId} could not set default model ${hookModel} on ${backendSessionId}: ${hookSetError}`);
-        modelWarning = `Could not set default model ${hookModel} (${hookSetError}); launched on goose's default.`;
       }
     }
     actualModel = await readActualModel(client, backendSessionId, timeoutMs, input.lookupGooseModel, input.commandId);
-    if (hookModel !== undefined && modelWarning === undefined) {
-      if (actualModel !== undefined && actualModel !== hookModel) {
+    if (hookModel !== undefined) {
+      if (hookSetError !== undefined) {
+        // Reconcile against read-back: if a timed-out setModel actually took
+        // effect, don't contradict the reported model with "launched on default".
+        if (actualModel !== hookModel) {
+          const fallbackLabel = actualModel ? `${actualModel}` : "goose's default";
+          modelWarning = `Could not set default model ${hookModel} (${hookSetError}); launched on ${fallbackLabel}.`;
+        }
+      } else if (actualModel !== undefined && actualModel !== hookModel) {
         console.warn(`[goose-launch] commandId=${input.commandId} default-model hook requested ${hookModel} but session ${backendSessionId} is on ${actualModel}`);
         modelWarning = `Default-model hook requested ${hookModel}, but session is on ${actualModel}.`;
       } else if (actualModel === undefined) {

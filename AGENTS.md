@@ -389,13 +389,14 @@ consults the host's default-model hook with the same contract as `honk launch`: 
 (present and empty disables it) or `$XDG_CONFIG_HOME/honk/default-model-cmd` (`~/.config/honk/default-model-cmd`,
 `model-switch` on cloudbox and the Mac), invoked as an executable path before `session/new` with
 `--tag <lowercased-tag>` when the launch has an explicit or inherited tag (no args when untagged). Its
-first stdout line is applied with `session/set_config_option` (`configId: "model"`) before the first
-prompt and is **not pinned**, so the session follows the fleet Opus/Neon switch and the Neon cap like
-any other. If the hook is absent (devbox), goose's default is kept silently; if the hook is present
-and fails, or setting its model fails, the launch still goes ahead on goose's default and the
-confirmation warns plainly. With an explicit `--model <id>`, the hook is skipped, the daemon checks
-that the id is bare (no slash; `provider/model` is refused before minting), sets it before the first
-prompt (aborting without prompting if goose refuses or read-back disagrees), and where `model-switch`
+first stdout line is applied with `session/set_config_option` (`configId: "model"`, on the session's
+default provider) before the first prompt and is **not pinned**, so the session follows the fleet
+Opus/Neon switch and the Neon cap like any other. If the hook is absent (devbox), goose's default is
+kept silently; if the hook exits 0 with a stderr warning (e.g. stale follower state on the Mac), fails,
+or setting its model fails, the launch still goes ahead and the confirmation warns plainly. With an
+explicit `--model <id>`, the hook is skipped, the daemon checks that the id is bare (no slash;
+`provider/model` is refused before minting; goose itself accepts any id, so a typo surfaces as the
+first turn's 404 from the provider, as with `honk launch --model`), sets it before the first prompt (aborting without prompting if goose refuses or read-back disagrees), and where `model-switch`
 resolves (`PIGEON_MODEL_SWITCH_BIN` or the profile directories; cloudbox and the Mac), pins an Opus
 or Neon launch (`model-switch pin <id> opus|neon`, never a hold, which would also exempt it from the
 Neon cap and the error reverts) right after the model is set and before the first prompt, since a
