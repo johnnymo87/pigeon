@@ -748,3 +748,434 @@ describe("ingestGooseLaunchCommand channel creation (pigeon-ailu)", () => {
     h.storage.db.close();
   });
 });
+
+describe("ingestGooseLaunchCommand default-model hook", () => {
+  it("uses the default-model hook when --model is omitted, sets model before prompt, does not pin, and reports read-back model", async () => {
+    const order: string[] = [];
+    const holdModel = vi.fn(async () => "pinned");
+    let currentModel = "claude-opus-5-6";
+
+    const h = harness({
+      machineId: "cloudbox",
+      holdModel,
+      resolveDefaultModel: {
+        hasHook: () => true,
+        resolve: async (tag) => {
+          order.push(`hook:${tag ?? ""}`);
+          return { kind: "ok", model: "gemini-4-neon" };
+        },
+      },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => { order.push("connect"); },
+        newSession: async () => { order.push("newSession"); return "20261229_1"; },
+        setModel: async (_sid, model) => {
+          order.push(`setModel:${model}`);
+          currentModel = model;
+        },
+        listModels: async () => {
+          order.push("listModels");
+          return { current: currentModel };
+        },
+        close: () => { order.push("close"); },
+      }),
+      runnerFor: (session) => ({
+        deliver: async (_cmd, text) => {
+          order.push(`deliver:${session.sessionId}`);
+          h.prompted.push({ sessionId: session.sessionId, text });
+          return { ok: true as const };
+        },
+      }),
+    });
+
+    await ingestGooseLaunchCommand(h.input);
+
+    expect(order).toEqual([
+      "hook:",
+      "connect",
+      "newSession",
+      "setModel:gemini-4-neon",
+      "listModels",
+      "close",
+      "deliver:gse_fixed",
+    ]);
+    expect(holdModel).not.toHaveBeenCalled();
+    expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+    expect(h.replies[0]).not.toContain("pinned");
+    expect(h.replies[0]).not.toContain("⚠️");
+    h.storage.db.close();
+  });
+
+  it("passes lowercased explicit --tag to the default-model hook", async () => {
+    const hookTags: Array<string | undefined> = [];
+    const h = harness({
+      tag: "Mono-CI",
+      runOcTags: async () => ({ code: 0, stdout: "Tagged session 'goose:20260920_1' as 'mono-ci'\n", stderr: "" }),
+      resolveDefaultModel: {
+        hasHook: () => true,
+        resolve: async (tag) => {
+          hookTags.push(tag);
+          return { kind: "ok", model: "gemini-4-neon" };
+        },
+      },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_1",
+        setModel: async () => {},
+        listModels: async () => ({ current: "gemini-4-neon" }),
+        close: () => {},
+      }),
+    });
+
+    await ingestGooseLaunchCommand(h.input);
+    expect(hookTags).toEqual(["mono-ci"]);
+    expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+    expect(h.replies[0]).toContain("🏷 Tagged session");
+    h.storage.db.close();
+  });
+
+  it("passes inherited session tag to the default-model hook without running oc-tags which twice", async () => {
+    const hookTags: Array<string | undefined> = [];
+    const whichCalls: string[][] = [];
+    const setCalls: string[][] = [];
+
+    const h = harness({
+      inheritFromSessionId: "gse_parent",
+      runOcTagsWhich: async (args) => {
+        whichCalls.push([...args]);
+        return { code: 0, stdout: "billing\tmanual\tgoose:parent_native\tsession\n", stderr: "" };
+      },
+      runOcTags: async (args) => {
+        setCalls.push([...args]);
+        return { code: 0, stdout: "Tagged session 'goose:20260920_1' as 'billing'\n", stderr: "" };
+      },
+      resolveDefaultModel: {
+        hasHook: () => true,
+        resolve: async (tag) => {
+          hookTags.push(tag);
+          return { kind: "ok", model: "gemini-4-neon" };
+        },
+      },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_1",
+        setModel: async () => {},
+        listModels: async () => ({ current: "gemini-4-neon" }),
+        close: () => {},
+      }),
+    });
+
+    h.storage.sessions.upsert({
+      sessionId: "gse_parent",
+      backendKind: GOOSE_BACKEND_KIND,
+      backendSessionId: "parent_native",
+      backendEndpoint: "ws://127.0.0.1:1/acp",
+      cwd: "/tmp/proj",
+      label: "parent",
+      state: "active",
+      notify: true,
+    }, 1);
+
+    await ingestGooseLaunchCommand(h.input);
+
+    expect(hookTags).toEqual(["billing"]);
+    expect(whichCalls).toHaveLength(1);
+    expect(setCalls).toEqual([["set", "--", "billing", "goose:20260920_1"]]);
+    expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+    expect(h.replies[0]).toContain("inherited from gse_parent");
+    h.storage.db.close();
+  });
+
+  it("passes bound coordinator program tag to the default-model hook", async () => {
+    const hookTags: Array<string | undefined> = [];
+    const h = harness({
+      inheritFromSessionId: "gse_coord",
+      runOcTags: async () => ({ code: 0, stdout: "Tagged session 'goose:20260920_1' as 'pigeon'\n", stderr: "" }),
+      resolveDefaultModel: {
+        hasHook: () => true,
+        resolve: async (tag) => {
+          hookTags.push(tag);
+          return { kind: "ok", model: "gemini-4-neon" };
+        },
+      },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_1",
+        setModel: async () => {},
+        listModels: async () => ({ current: "gemini-4-neon" }),
+        close: () => {},
+      }),
+    });
+
+    h.storage.sessions.upsert({
+      sessionId: "gse_coord",
+      backendKind: GOOSE_BACKEND_KIND,
+      backendSessionId: "coord_native",
+      backendEndpoint: "ws://127.0.0.1:1/acp",
+      cwd: "/tmp/proj",
+      label: "coord",
+      state: "active",
+      notify: true,
+    }, 1);
+    h.storage.sessions.setBoundTopicKey("gse_coord", "stallwatch:pigeon", 1);
+
+    await ingestGooseLaunchCommand(h.input);
+
+    expect(hookTags).toEqual(["pigeon"]);
+    expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+    h.storage.db.close();
+  });
+
+  it("explicit --model wins over hook, is pinned, and aborts if read-back disagrees", async () => {
+    const hookResolve = vi.fn(async () => ({ kind: "ok" as const, model: "gemini-4-neon" }));
+    const holdModel = vi.fn(async () => "pinned: the fleet model switch will not move it");
+
+    const h = harness({
+      model: "claude-opus-5-6",
+      holdModel,
+      resolveDefaultModel: { hasHook: () => true, resolve: hookResolve },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_1",
+        setModel: async () => {},
+        listModels: async () => ({ current: "claude-opus-5-6" }),
+        close: () => {},
+      }),
+    });
+
+    await ingestGooseLaunchCommand(h.input);
+    expect(hookResolve).not.toHaveBeenCalled();
+    expect(holdModel).toHaveBeenCalledWith("goose:20260920_1", "claude-opus-5-6");
+    expect(h.replies[0]).toContain("🤖 model claude-opus-5-6 (pinned: the fleet model switch will not move it)");
+    h.storage.db.close();
+
+    // Now test read-back disagreement on explicit --model: must abort before prompting.
+    const h2 = harness({
+      model: "claude-opus-5-6",
+      holdModel: vi.fn(async () => "pinned"),
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_2",
+        setModel: async () => {},
+        listModels: async () => ({ current: "gemini-4-neon" }),
+        close: () => {},
+      }),
+    });
+    await ingestGooseLaunchCommand(h2.input);
+    expect(h2.prompted).toHaveLength(0);
+    expect(h2.replies[0]).toContain("Could not start a goose session");
+    expect(h2.replies[0]).toContain("gemini-4-neon");
+    h2.storage.db.close();
+  });
+
+  it("keeps goose default silently when hook is absent (devbox) and reports read-back model", async () => {
+    const setModel = vi.fn(async () => {});
+    const h = harness({
+      machineId: "devbox",
+      resolveDefaultModel: {
+        hasHook: () => false,
+        resolve: async () => ({ kind: "absent" }),
+      },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_1",
+        setModel,
+        listModels: async () => ({ current: "claude-opus-5-6" }),
+        close: () => {},
+      }),
+    });
+
+    await ingestGooseLaunchCommand(h.input);
+    expect(setModel).not.toHaveBeenCalled();
+    expect(h.prompted).toHaveLength(1);
+    expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
+    expect(h.replies[0]).not.toContain("⚠️");
+    h.storage.db.close();
+  });
+
+  it("proceeds on goose default and warns plainly when the hook fails", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const setModel = vi.fn(async () => {});
+    try {
+      const h = harness({
+        machineId: "cloudbox",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({ kind: "failed", reason: "state file corrupt" }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel,
+          listModels: async () => ({ current: "claude-opus-5-6" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(setModel).not.toHaveBeenCalled();
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
+      expect(h.replies[0]).toContain("⚠️ Default-model hook failed (state file corrupt); launched on goose's default.");
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("proceeds on goose default and warns plainly when setModel fails for the hook model", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        machineId: "cloudbox",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({ kind: "ok", model: "gemini-4-neon" }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel: async () => { throw new Error("unknown model gemini-4-neon"); },
+          listModels: async () => ({ current: "claude-opus-5-6" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
+      expect(h.replies[0]).toContain(
+        "⚠️ Could not set default model gemini-4-neon (unknown model gemini-4-neon); launched on claude-opus-5-6.",
+      );
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("surfaces a stderr warning note from a zero-exit hook (e.g. stale follower fallback)", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        machineId: "macbook",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({
+            kind: "ok",
+            model: "claude-opus-5-6",
+            note: "follower state stale; launching on Opus",
+          }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel: async () => {},
+          listModels: async () => ({ current: "claude-opus-5-6" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
+      expect(h.replies[0]).toContain("⚠️ Default-model hook: follower state stale; launching on Opus");
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("drops the setModel failure warning when read-back shows the hook model actually took effect", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        machineId: "cloudbox",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({ kind: "ok", model: "gemini-4-neon" }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel: async () => { throw new Error("goose set model did not answer within 5000ms"); },
+          listModels: async () => ({ current: "gemini-4-neon" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+      expect(h.replies[0]).not.toContain("⚠️");
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("reports the read-back model and warns loudly if setModel resolved but read-back returned a different model", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const h = harness({
+        machineId: "cloudbox",
+        resolveDefaultModel: {
+          hasHook: () => true,
+          resolve: async () => ({ kind: "ok", model: "gemini-4-neon" }),
+        },
+        createMintClient: () => ({
+          isHonk: true,
+          connect: async () => {},
+          newSession: async () => "20260920_1",
+          setModel: async () => {},
+          listModels: async () => ({ current: "claude-opus-5-6" }),
+          close: () => {},
+        }),
+      });
+
+      await ingestGooseLaunchCommand(h.input);
+      expect(h.prompted).toHaveLength(1);
+      expect(h.replies[0]).toContain("🤖 model claude-opus-5-6");
+      expect(h.replies[0]).toContain("⚠️ Default-model hook requested gemini-4-neon, but session is on claude-opus-5-6.");
+      h.storage.db.close();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("falls back to lookupGooseModel when listModels is unavailable (-32601)", async () => {
+    const h = harness({
+      machineId: "cloudbox",
+      lookupGooseModel: (sid) => (sid === "20260920_1" ? "gemini-4-neon" : undefined),
+      resolveDefaultModel: {
+        hasHook: () => true,
+        resolve: async () => ({ kind: "ok", model: "gemini-4-neon" }),
+      },
+      createMintClient: () => ({
+        isHonk: true,
+        connect: async () => {},
+        newSession: async () => "20260920_1",
+        setModel: async () => {},
+        listModels: async () => {
+          throw Object.assign(new Error("Method not found"), { code: -32601 });
+        },
+        close: () => {},
+      }),
+    });
+
+    await ingestGooseLaunchCommand(h.input);
+    expect(h.prompted).toHaveLength(1);
+    expect(h.replies[0]).toContain("🤖 model gemini-4-neon");
+    expect(h.replies[0]).not.toContain("⚠️");
+    h.storage.db.close();
+  });
+});

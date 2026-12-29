@@ -64,6 +64,7 @@ import { GooseAcpClient, ownRunPolicy } from "./goose/acp-client.js";
 import { webSocketTransport } from "./goose/ws-transport.js";
 import { createQuoteHandler } from "./goose/quote-command.js";
 import { ingestGooseLaunchCommand } from "./goose/launch-ingest.js";
+import { createDefaultModelResolver } from "./goose/default-model-hook.js";
 import { launchGooseWithHonk, resolveHonkBin } from "./goose/honk-launch.js";
 import { resolveModelHolder } from "./goose/model-hold.js";
 import { GooseRunnerRegistry, GooseSessionRunner } from "./goose/session-runner.js";
@@ -656,8 +657,13 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
               ...(msg.tag !== undefined ? { tag: msg.tag } : {}),
               ...(msg.inheritFromSessionId !== undefined ? { inheritFromSessionId: msg.inheritFromSessionId } : {}),
               // /launch --model: set before the first prompt, then held against
-              // the fleet model switch where this machine has one.
-              ...(msg.model !== undefined ? { model: msg.model, holdModel: resolveModelHolder(config.modelSwitchBin) } : {}),
+              // the fleet model switch where this machine has one. Without
+              // --model, consult the host's default-model hook (unpinned so it
+              // follows the fleet switch and Neon cap).
+              ...(msg.model !== undefined
+                ? { model: msg.model, holdModel: resolveModelHolder(config.modelSwitchBin) }
+                : { resolveDefaultModel: createDefaultModelResolver() }),
+              lookupGooseModel: lookupGooseSessionModel,
               runOcTags: resolveRunOcTags(),
               runOcTagsWhich: resolveRunOcTags(INHERIT_WHICH_TIMEOUT_MS),
               onTagged: (sessionId: string) => tagResolver.refreshNow(sessionId),

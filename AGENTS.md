@@ -384,23 +384,28 @@ creation**: every session always has exactly one tag. Five things about it are l
   old worker cannot emit the flag at all. The same holds for `--backend goose --tag`, which the
   worker refused until 555.29.7: an older daemon's goose branch had no tag handling.
 
-**`/launch --model <id>` picks the new session's starting model.** The worker checks only that it
-looks like a model id and carries it in `metadata_json.model`, because which spelling is valid
-depends on the backend an unnamed launch resolves to on the daemon's machine. goose takes a bare id
-(`gemini-4-neon`) and the daemon sets it with `session/set_config_option` (configId `model` only,
-a recorded human decision on `ALLOWED_ACP_METHODS`) on the minting client before the first prompt;
-if goose refuses, nothing is prompted. goose accepts any id, so a typo surfaces as the first turn's
-404 from the provider, as with `honk launch --model`; a `provider/model` id is refused before the
-mint (no goose id has a slash). Where `model-switch` resolves (`PIGEON_MODEL_SWITCH_BIN` or the
-profile directories; cloudbox and the Mac), an Opus or Neon launch is pinned to that model
-(`model-switch pin <id> opus|neon`, never a hold, which would also exempt it from the Neon cap and
-the error reverts) right after the model is set and before the first prompt, since a never-called
-session is what the controller moves first. Other models need no pin: the switch skips them as
-`off_pair`. opencode takes `provider/model`, checked against the serve's `/provider` list before
-anything is created and sent with the first prompt (opencode keeps a session on its last prompt's
-model). Deploy order: daemons, then the worker (an old daemon ignores the field and launches on the
-default model), then paste the re-rendered manifest into each machine's Slack app so the `/launch`
-hint shows `--model` (runbook "Changing the manifest later").
+**`/launch` starting model and `--model <id>` (`pigeon-op38`).** When `--model` is omitted, `/launch`
+consults the host's default-model hook with the same contract as `honk launch`: `$HONK_DEFAULT_MODEL_CMD`
+(present and empty disables it) or `$XDG_CONFIG_HOME/honk/default-model-cmd` (`~/.config/honk/default-model-cmd`,
+`model-switch` on cloudbox and the Mac), invoked as an executable path before `session/new` with
+`--tag <lowercased-tag>` when the launch has an explicit or inherited tag (no args when untagged). Its
+first stdout line is applied with `session/set_config_option` (`configId: "model"`, on the session's
+default provider) before the first prompt and is **not pinned**, so the session follows the fleet
+Opus/Neon switch and the Neon cap like any other. If the hook is absent (devbox), goose's default is
+kept silently; if the hook exits 0 with a stderr warning (e.g. stale follower state on the Mac), fails,
+or setting its model fails, the launch still goes ahead and the confirmation warns plainly. With an
+explicit `--model <id>`, the hook is skipped, the daemon checks that the id is bare (no slash;
+`provider/model` is refused before minting; goose itself accepts any id, so a typo surfaces as the
+first turn's 404 from the provider, as with `honk launch --model`), sets it before the first prompt (aborting without prompting if goose refuses or read-back disagrees), and where `model-switch`
+resolves (`PIGEON_MODEL_SWITCH_BIN` or the profile directories; cloudbox and the Mac), pins an Opus
+or Neon launch (`model-switch pin <id> opus|neon`, never a hold, which would also exempt it from the
+Neon cap and the error reverts) right after the model is set and before the first prompt, since a
+never-called session is what the controller moves first (models outside the pair need no pin). In
+every case the confirmation reads back the session's active model (`_honk/model/list`, falling back
+to read-only `sessions.db`) rather than assuming it. Deploy order for `--model`: daemons, then the
+worker (an old daemon ignores the field and launches on the default model), then paste the
+re-rendered manifest into each machine's Slack app so the `/launch` hint shows `--model` (runbook
+"Changing the manifest later").
 
 **Quoting goose session turns (`/quote`, beads `pigeon-14uk`, `pigeon-exmt`, `pigeon-woy2`, `pigeon-invx`).** `/quote [<session-id>] [full] [prev|more|since <time>|<N>] [--|—] [<notes>]` extracts and trims recent assistant turns from a goose session so you can answer specific points from Slack via a modal dialog. Goose sessions only (`session.backendKind === "goose-acp"`); bare opencode sessions are not supported. Requires honkd with `_honk/quote` (`honk-9qf.31.7`, notes support `honk-9qf.31.8`, `after` / `lastReplyId` support `honk-9qf.31.11`, time pick `honk-9qf.68`, `honk docs/chat.md`). Calling `_honk/quote` over ACP is a recorded human allowlist decision (2026-11-24, Jonathan) on `ALLOWED_ACP_METHODS` in `packages/daemon/src/goose/acp-client.ts`: it reads the session's transcript and runs one tool-less model call for the trim, executing nothing. Grammar: `/quote` quotes turns since your last message (`pick: "since"`), `/quote prev` since your previous message, `/quote <N>` the last N turns (`1 <= N <= 1000`), `/quote more` (`more full` / `full more` / `more all`) quotes replies after the session's previous quote's `lastReplyId` (`pick: {kind: "after", id, inclusive?}`, with `inclusive: true` if the previous quote ended on an in-progress reply), `/quote since <time>` (`HH:MM` or `MM-DD HH:MM`, matching the `# MM-DD HH:MM` quote header; combinable with `full`/`all` before or after, and notes) quotes every reply from that local time on (`pick: {kind: "time", from}` — resolved by honkd against its own header clock/TZ, inclusive of replies in that minute, or starting from the next reply after it with honkd's one-line notice; `since` followed by prose stays notes, while mistyped times like `since 25:99` return an ephemeral usage error; `--`/`—` escapes notes), and `full` (or `all`, when not followed by arbitrary prose) displays everything without trimming. Optional free-text `<notes>` (inline or multi-line; optional `--` or iOS em-dash `—` separator to escape notes starting with a flag/number; capped at 16,000 chars) act as a floor on selection in honkd, pre-fill matching passages' Answer modal inputs (`initial_value`, clamped to Slack's 3,000-char limit), and carry unmatched notes (plus any prefills from capped/omitted passages) into a `general` ("Other notes") modal box so no note is silently dropped (appended as `# Other notes` on submit, or sent bare if no passages are answered). If an older honkd ignores `notes` (returns neither prefills nor `unmatchedNotes`), the daemon warns and carries raw `notes` into `unmatchedNotes`. The daemon passes the bare program tag from a bound coordinator's `stallwatch:<tag>` binding whenever the quoted session is a bound coordinator so trim spend is attributed to the program rather than `stall-watcher-runs`.
 

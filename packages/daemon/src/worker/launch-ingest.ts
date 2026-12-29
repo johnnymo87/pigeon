@@ -100,6 +100,117 @@ export async function applyTag(
   }
 }
 
+export type ResolvedInheritedTag =
+  | { kind: "none" }
+  | { kind: "resolved"; tag: string; sourceSuffix: string; errorSuffix: string }
+  | { kind: "unusable"; message: string };
+
+/**
+ * Resolves the context session's explicit tag WITHOUT writing to session-tags.
+ * Used when the caller needs the tag before minting (e.g. to pass `--tag` to
+ * the default-model hook) and then calls `applyResolvedInheritedTag` after the
+ * session exists so `oc-tags which` is never run twice. NEVER throws.
+ */
+export async function resolveInheritedTag(
+  input: LaunchTagInput,
+  machineLabel: string,
+): Promise<ResolvedInheritedTag> {
+  const parent = input.inheritFromSessionId;
+  try {
+    if (parent === undefined) return { kind: "none" };
+    if (typeof parent !== "string") {
+      return { kind: "unusable", message: `Tag not inherited: invalid session id ${truncate(String(parent), 64)}` };
+    }
+
+    const row = lookupSession(parent, input.sessions);
+    const coordinator = coordinatorProgramOf(row);
+    if (coordinator) {
+      if ("invalid" in coordinator) {
+        return {
+          kind: "unusable",
+          message: `Tag not inherited: coordinator ${parent} has an unusable program tag ${truncate(coordinator.invalid, 64) || "(empty)"}`,
+        };
+      }
+      return {
+        kind: "resolved",
+        tag: coordinator.program,
+        sourceSuffix: `(program of coordinator ${parent})`,
+        errorSuffix: `(inheriting the program of coordinator ${parent})`,
+      };
+    }
+
+    const key = tagKeyFor(parent, input.sessions);
+    if (!key.ok) {
+      return { kind: "unusable", message: `Tag not inherited: ${key.reason}` };
+    }
+    const parentKey = key.key;
+    const runWhich = input.runOcTagsWhich !== undefined ? input.runOcTagsWhich : input.runOcTags;
+    if (!runWhich) {
+      return { kind: "unusable", message: `Tag not inherited: oc-tags is not installed${machineLabel}.` };
+    }
+
+    let result;
+    try {
+      result = await runWhich(["which", "--", parentKey]);
+    } catch (err) {
+      return {
+        kind: "unusable",
+        message: `Tag not inherited from ${parent}: ${describeOcTagsFailure(err, INHERIT_WHICH_TIMEOUT_MS)}`,
+      };
+    }
+    if (!result || result.code !== 0) {
+      const reason = result ? lastLine(result.stderr, result.stdout) || `oc-tags exited ${result.code}` : "no result";
+      return { kind: "unusable", message: `Tag not inherited from ${parent}: ${reason}` };
+    }
+
+    const which = parseWhichLine(String(result.stdout ?? ""));
+    if (!which) {
+      return { kind: "unusable", message: `Tag not inherited from ${parent}: could not read oc-tags which output` };
+    }
+    if (which.kind === undefined) {
+      return {
+        kind: "unusable",
+        message: `Tag not inherited from ${parent}: oc-tags is too old to tell a session tag from a directory tag`,
+      };
+    }
+    if (which.kind !== "session") {
+      return { kind: "unusable", message: `No tag inherited: ${parent} has no session tag` };
+    }
+    if (which.tag === COORDINATOR_OWN_TAG) {
+      return {
+        kind: "unusable",
+        message: `Tag not inherited: ${parent} is a stall-watch coordinator with no program binding; pass --tag`,
+      };
+    }
+
+    const source = which.rootSessionId && which.rootSessionId !== parentKey ? which.rootSessionId : parent;
+    return {
+      kind: "resolved",
+      tag: which.tag,
+      sourceSuffix: `(inherited from ${source})`,
+      errorSuffix: `(inheriting from ${source})`,
+    };
+  } catch (err) {
+    console.warn(`[launch-ingest] tag inheritance lookup failed parent=${String(parent)}:`, err);
+    return { kind: "unusable", message: `Tag not inherited: ${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/** Applies a pre-resolved inherited tag result and formats the confirmation line. NEVER throws. */
+export async function applyResolvedInheritedTag(
+  resolved: ResolvedInheritedTag,
+  input: LaunchTagInput,
+  sessionKey: string,
+  machineLabel: string,
+): Promise<string | null> {
+  if (resolved.kind === "none") return null;
+  if (resolved.kind === "unusable") return resolved.message;
+  const line = await applyTag(resolved.tag, sessionKey, input.runOcTags, machineLabel, input.onTagged);
+  return line.startsWith("Tag not applied")
+    ? `${line} ${resolved.errorSuffix}`
+    : `${line} ${resolved.sourceSuffix}`;
+}
+
 /**
  * Copies the context session's explicit tag onto the new session, and NEVER
  * throws or rejects.
@@ -109,69 +220,8 @@ async function inheritTag(
   sessionKey: string,
   machineLabel: string,
 ): Promise<string | null> {
-  const parent = input.inheritFromSessionId;
-  try {
-    if (parent === undefined) return null;
-    if (typeof parent !== "string") {
-      return `Tag not inherited: invalid session id ${truncate(String(parent), 64)}`;
-    }
-
-    const row = lookupSession(parent, input.sessions);
-    const coordinator = coordinatorProgramOf(row);
-    if (coordinator) {
-      if ("invalid" in coordinator) {
-        return `Tag not inherited: coordinator ${parent} has an unusable program tag ${truncate(coordinator.invalid, 64) || "(empty)"}`;
-      }
-      const line = await applyTag(coordinator.program, sessionKey, input.runOcTags, machineLabel, input.onTagged);
-      return line.startsWith("Tag not applied")
-        ? `${line} (inheriting the program of coordinator ${parent})`
-        : `${line} (program of coordinator ${parent})`;
-    }
-
-    const key = tagKeyFor(parent, input.sessions);
-    if (!key.ok) {
-      return `Tag not inherited: ${key.reason}`;
-    }
-    const parentKey = key.key;
-    const runWhich = input.runOcTagsWhich !== undefined ? input.runOcTagsWhich : input.runOcTags;
-    if (!runWhich) {
-      return `Tag not inherited: oc-tags is not installed${machineLabel}.`;
-    }
-
-    let result;
-    try {
-      result = await runWhich(["which", "--", parentKey]);
-    } catch (err) {
-      return `Tag not inherited from ${parent}: ${describeOcTagsFailure(err, INHERIT_WHICH_TIMEOUT_MS)}`;
-    }
-    if (!result || result.code !== 0) {
-      const reason = result ? lastLine(result.stderr, result.stdout) || `oc-tags exited ${result.code}` : "no result";
-      return `Tag not inherited from ${parent}: ${reason}`;
-    }
-
-    const which = parseWhichLine(String(result.stdout ?? ""));
-    if (!which) {
-      return `Tag not inherited from ${parent}: could not read oc-tags which output`;
-    }
-    if (which.kind === undefined) {
-      return `Tag not inherited from ${parent}: oc-tags is too old to tell a session tag from a directory tag`;
-    }
-    if (which.kind !== "session") {
-      return `No tag inherited: ${parent} has no session tag`;
-    }
-    if (which.tag === COORDINATOR_OWN_TAG) {
-      return `Tag not inherited: ${parent} is a stall-watch coordinator with no program binding; pass --tag`;
-    }
-
-    const source = which.rootSessionId && which.rootSessionId !== parentKey ? which.rootSessionId : parent;
-    const line = await applyTag(which.tag, sessionKey, input.runOcTags, machineLabel, input.onTagged);
-    return line.startsWith("Tag not applied")
-      ? `${line} (inheriting from ${source})`
-      : `${line} (inherited from ${source})`;
-  } catch (err) {
-    console.warn(`[launch-ingest] tag inheritance failed session=${sessionKey} parent=${String(parent)}:`, err);
-    return `Tag not inherited: ${err instanceof Error ? err.message : String(err)}`;
-  }
+  const resolved = await resolveInheritedTag(input, machineLabel);
+  return applyResolvedInheritedTag(resolved, input, sessionKey, machineLabel);
 }
 
 /** What goose launch paths need to tag the new session. */
