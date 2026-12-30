@@ -196,7 +196,7 @@ export class GooseAcpAdapter implements CommandDeliveryAdapter {
     command: string,
     context: CommandDeliveryContext,
   ): Promise<CommandDeliveryResult> {
-    // WHO, first (eng-agent-platform-555.19), and the same rule goose-pull
+    // WHO, first, and the same rule goose-pull
     // applies. A goose session has a shell and runs as the owner, while the
     // worker's chat allowlist admits every member of an allowed group chat. A
     // missing sender id fails closed: a button tap or an older worker produces
@@ -300,8 +300,7 @@ export class GooseAcpAdapter implements CommandDeliveryAdapter {
 }
 
 /**
- * The prompt text for a chat message, carrying what it replied to
- * (eng-agent-platform-555.21).
+ * The prompt text for a chat message, carrying what it replied to.
  *
  * A swipe-reply in the chat says "this, about THAT", and the THAT is otherwise
  * lost: goose sees only the human's words, so "yes, do it" answers whichever

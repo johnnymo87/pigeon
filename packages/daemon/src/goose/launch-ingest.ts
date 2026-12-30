@@ -72,7 +72,7 @@ export interface GooseMintClient {
 
 /**
  * Keeps an explicitly chosen model from being moved by the fleet model switch
- * (eng-agent-platform `model-switch pin <session> <opus|neon>`). Called with
+ * (`model-switch pin <session> <opus|neon>`). Called with
  * `goose:<native id>`. MUST NOT THROW: returns the line to show in chat, or
  * null when there is nothing worth saying.
  */

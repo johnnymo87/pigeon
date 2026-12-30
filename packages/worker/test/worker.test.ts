@@ -282,7 +282,7 @@ async function insertCommandRow(row: {
       row.sessionId,
       row.commandType ?? "execute",
       "echo test",
-      "8248645256",
+      "1000000001",
       row.status,
       row.createdAt,
       row.leasedAt ?? null,
@@ -1829,7 +1829,7 @@ describe("d1-ops", () => {
       machineId: "machine-1",
       sessionId: "sess-abc",
       command: "echo hello",
-      chatId: "8248645256",
+      chatId: "1000000001",
     });
 
     expect(commandId).not.toBeNull();
@@ -1844,7 +1844,7 @@ describe("d1-ops", () => {
     expect(result!.machine_id).toBe("machine-1");
     expect(result!.session_id).toBe("sess-abc");
     expect(result!.command).toBe("echo hello");
-    expect(result!.chat_id).toBe("8248645256");
+    expect(result!.chat_id).toBe("1000000001");
   });
 
   it("queueCommand returns null when queue limit reached", async () => {
@@ -1853,7 +1853,7 @@ describe("d1-ops", () => {
     const inserts = Array.from({ length: MAX_QUEUE_PER_MACHINE }, (_, i) =>
       env.DB.prepare(
         `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-         VALUES (?, ?, NULL, 'execute', 'echo test', '8248645256', 'pending', ?)`,
+         VALUES (?, ?, NULL, 'execute', 'echo test', '1000000001', 'pending', ?)`,
       ).bind(`cmd-${i}`, "machine-limit", now + i),
     );
     await env.DB.batch(inserts);
@@ -1862,7 +1862,7 @@ describe("d1-ops", () => {
       machineId: "machine-limit",
       sessionId: null,
       command: "one more",
-      chatId: "8248645256",
+      chatId: "1000000001",
     });
 
     expect(result).toBeNull();
@@ -1873,7 +1873,7 @@ describe("d1-ops", () => {
       machineId: "machine-t214a",
       sessionId: "ses_t214_d1ops",
       command: "test topic command",
-      chatId: "8248645256",
+      chatId: "1000000001",
       messageThreadId: 64001,
     });
 
@@ -1898,12 +1898,12 @@ describe("d1-ops", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'execute', ?, ?, 'pending', ?)`,
-    ).bind("old-cmd", "machine-poll", "sess-1", "old command", "8248645256", now - 1000).run();
+    ).bind("old-cmd", "machine-poll", "sess-1", "old command", "1000000001", now - 1000).run();
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'execute', ?, ?, 'pending', ?)`,
-    ).bind("new-cmd", "machine-poll", "sess-2", "new command", "8248645256", now).run();
+    ).bind("new-cmd", "machine-poll", "sess-2", "new command", "1000000001", now).run();
 
     const result = await pollNextCommand(env.DB, "machine-poll", now);
 
@@ -1925,7 +1925,7 @@ describe("d1-ops", () => {
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-       VALUES (?, ?, NULL, 'execute', 'echo test', '8248645256', 'pending', ?)`,
+       VALUES (?, ?, NULL, 'execute', 'echo test', '1000000001', 'pending', ?)`,
     ).bind("other-machine-cmd", "machine-other", now).run();
 
     const result = await pollNextCommand(env.DB, "machine-mine", now);
@@ -1938,7 +1938,7 @@ describe("d1-ops", () => {
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at, leased_at)
-       VALUES (?, ?, NULL, 'execute', 'expired lease cmd', '8248645256', 'leased', ?, ?)`,
+       VALUES (?, ?, NULL, 'execute', 'expired lease cmd', '1000000001', 'leased', ?, ?)`,
     ).bind("expired-lease", "machine-reclaim", now - 80_000, expiredLeasedAt).run();
 
     const result = await pollNextCommand(env.DB, "machine-reclaim", now);
@@ -1952,7 +1952,7 @@ describe("d1-ops", () => {
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at, leased_at)
-       VALUES (?, ?, NULL, 'execute', 'fresh lease cmd', '8248645256', 'leased', ?, ?)`,
+       VALUES (?, ?, NULL, 'execute', 'fresh lease cmd', '1000000001', 'leased', ?, ?)`,
     ).bind("fresh-lease", "machine-fresh", now - 15_000, freshLeasedAt).run();
 
     const result = await pollNextCommand(env.DB, "machine-fresh", now);
@@ -1966,7 +1966,7 @@ describe("d1-ops", () => {
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-       VALUES (?, ?, NULL, 'execute', 'ack me', '8248645256', 'leased', ?)`,
+       VALUES (?, ?, NULL, 'execute', 'ack me', '1000000001', 'leased', ?)`,
     ).bind("ack-cmd", "machine-ack", now).run();
 
     const result = await ackCommand(env.DB, "ack-cmd", now);
@@ -2077,13 +2077,13 @@ describe("d1-ops", () => {
     // Old acked command (should be deleted)
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at, acked_at)
-       VALUES (?, ?, NULL, 'execute', 'old acked', '8248645256', 'acked', ?, ?)`,
+       VALUES (?, ?, NULL, 'execute', 'old acked', '1000000001', 'acked', ?, ?)`,
     ).bind("old-acked", "machine-cleanup", oneHourAgo - 1000, oneHourAgo - 1000).run();
 
     // Recent acked command (should be kept)
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at, acked_at)
-       VALUES (?, ?, NULL, 'execute', 'recent acked', '8248645256', 'acked', ?, ?)`,
+       VALUES (?, ?, NULL, 'execute', 'recent acked', '1000000001', 'acked', ?, ?)`,
     ).bind("recent-acked", "machine-cleanup", now - 1000, now - 1000).run();
 
     const result = await cleanupCommands(env.DB, now);
@@ -2110,19 +2110,19 @@ describe("d1-ops", () => {
     // Old stuck pending command (should be deleted)
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-       VALUES (?, ?, NULL, 'execute', 'stuck pending', '8248645256', 'pending', ?)`,
+       VALUES (?, ?, NULL, 'execute', 'stuck pending', '1000000001', 'pending', ?)`,
     ).bind("old-stuck-pending", "machine-stuck", oneDayAgo - 1000).run();
 
     // Old stuck leased command (should be deleted)
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at, leased_at)
-       VALUES (?, ?, NULL, 'execute', 'stuck leased', '8248645256', 'leased', ?, ?)`,
+       VALUES (?, ?, NULL, 'execute', 'stuck leased', '1000000001', 'leased', ?, ?)`,
     ).bind("old-stuck-leased", "machine-stuck", oneDayAgo - 1000, oneDayAgo - 1000).run();
 
     // Recent pending command (should be kept)
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-       VALUES (?, ?, NULL, 'execute', 'recent pending', '8248645256', 'pending', ?)`,
+       VALUES (?, ?, NULL, 'execute', 'recent pending', '1000000001', 'pending', ?)`,
     ).bind("recent-pending", "machine-stuck", now - 1000).run();
 
     const result = await cleanupCommands(env.DB, now);
@@ -2423,7 +2423,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'execute', ?, ?, 'pending', ?)`,
-    ).bind("exec-cmd-1", "machine-exec", "sess-exec-1", "echo hello", "8248645256", now).run();
+    ).bind("exec-cmd-1", "machine-exec", "sess-exec-1", "echo hello", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-exec/next");
     const res = await handlePollNext(env.DB, env, req, "machine-exec");
@@ -2434,7 +2434,7 @@ describe("poll and ack endpoints", () => {
     expect(body.commandType).toBe("execute");
     expect(body.sessionId).toBe("sess-exec-1");
     expect(body.command).toBe("echo hello");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
   });
 
   it("handlePollNext returns command JSON for launch type", async () => {
@@ -2442,7 +2442,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
-    ).bind("launch-cmd-1", "machine-launch", "run all tests", "8248645256", "/home/dev/project", now).run();
+    ).bind("launch-cmd-1", "machine-launch", "run all tests", "1000000001", "/home/dev/project", now).run();
 
     const req = makeRequest("https://worker/machines/machine-launch/next", { headers: { "X-Pigeon-Backends": "goose" } });
     const res = await handlePollNext(env.DB, env, req, "machine-launch");
@@ -2451,7 +2451,7 @@ describe("poll and ack endpoints", () => {
     const body = await res.json() as Record<string, unknown>;
     expect(body.commandId).toBe("launch-cmd-1");
     expect(body.commandType).toBe("launch");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
     expect(body.directory).toBe("/home/dev/project");
     expect(body.prompt).toBe("run all tests");
     // launch type should NOT have command or sessionId
@@ -2464,7 +2464,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, metadata_json, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, ?, 'pending', ?)`,
-    ).bind("launch-cmd-tag-1", "machine-launch-tag", "run all tests", "8248645256", "/home/dev/project",
+    ).bind("launch-cmd-tag-1", "machine-launch-tag", "run all tests", "1000000001", "/home/dev/project",
            JSON.stringify({ tag: "launch-tag" }), now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-tag/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-tag");
@@ -2479,7 +2479,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
-    ).bind("launch-cmd-tag-2", "machine-launch-untagged", "run all tests", "8248645256", "/home/dev/project", now).run();
+    ).bind("launch-cmd-tag-2", "machine-launch-untagged", "run all tests", "1000000001", "/home/dev/project", now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-untagged/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-untagged");
     const body = await res.json() as Record<string, unknown>;
@@ -2494,7 +2494,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, metadata_json, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, ?, 'pending', ?)`,
-    ).bind("launch-cmd-inherit-1", "machine-launch-inherit", "run all tests", "8248645256", "/home/dev/project",
+    ).bind("launch-cmd-inherit-1", "machine-launch-inherit", "run all tests", "1000000001", "/home/dev/project",
            JSON.stringify({ inheritFromSessionId: "ses_parent123" }), now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-inherit/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-inherit");
@@ -2509,7 +2509,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, metadata_json, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, ?, 'pending', ?)`,
-    ).bind("launch-cmd-model-1", "machine-launch-model", "run all tests", "8248645256", "/home/dev/project",
+    ).bind("launch-cmd-model-1", "machine-launch-model", "run all tests", "1000000001", "/home/dev/project",
            JSON.stringify({ model: "claude-opus-5-5" }), now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-model/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-model");
@@ -2520,7 +2520,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, directory, status, created_at)
        VALUES (?, ?, NULL, 'launch', ?, ?, ?, 'pending', ?)`,
-    ).bind("launch-cmd-model-2", "machine-launch-nomodel", "run all tests", "8248645256", "/home/dev/project", now).run();
+    ).bind("launch-cmd-model-2", "machine-launch-nomodel", "run all tests", "1000000001", "/home/dev/project", now).run();
     const res2 = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-launch-nomodel/next", { headers: { "X-Pigeon-Backends": "goose" } }), "machine-launch-nomodel");
     const body2 = await res2.json() as Record<string, unknown>;
     expect("model" in body2).toBe(false);
@@ -2531,7 +2531,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'kill', '', ?, 'pending', ?)`,
-    ).bind("kill-cmd-1", "machine-kill", "sess-to-kill", "8248645256", now).run();
+    ).bind("kill-cmd-1", "machine-kill", "sess-to-kill", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-kill/next");
     const res = await handlePollNext(env.DB, env, req, "machine-kill");
@@ -2540,7 +2540,7 @@ describe("poll and ack endpoints", () => {
     const body = await res.json() as Record<string, unknown>;
     expect(body.commandId).toBe("kill-cmd-1");
     expect(body.commandType).toBe("kill");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
     expect(body.sessionId).toBe("sess-to-kill");
   });
 
@@ -2549,7 +2549,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'interrupt', '', ?, 'pending', ?)`,
-    ).bind("interrupt-cmd-1", "machine-interrupt", "sess-to-interrupt", "8248645256", now).run();
+    ).bind("interrupt-cmd-1", "machine-interrupt", "sess-to-interrupt", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-interrupt/next");
     const res = await handlePollNext(env.DB, env, req, "machine-interrupt");
@@ -2558,7 +2558,7 @@ describe("poll and ack endpoints", () => {
     const body = await res.json() as Record<string, unknown>;
     expect(body.commandId).toBe("interrupt-cmd-1");
     expect(body.commandType).toBe("interrupt");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
     expect(body.sessionId).toBe("sess-to-interrupt");
   });
 
@@ -2568,7 +2568,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, media_json, status, created_at)
        VALUES (?, ?, ?, 'execute', ?, ?, ?, 'pending', ?)`,
-    ).bind("media-cmd-1", "machine-media", "sess-media", "describe this", "8248645256", JSON.stringify(mediaObj), now).run();
+    ).bind("media-cmd-1", "machine-media", "sess-media", "describe this", "1000000001", JSON.stringify(mediaObj), now).run();
 
     const req = makeRequest("https://worker/machines/machine-media/next");
     const res = await handlePollNext(env.DB, env, req, "machine-media");
@@ -2601,17 +2601,17 @@ describe("poll and ack endpoints", () => {
     const now = Date.now();
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, message_thread_id, status, created_at)
-       VALUES (?, ?, ?, 'execute', 'echo test', '8248645256', 64002, 'pending', ?)`
+       VALUES (?, ?, ?, 'execute', 'echo test', '1000000001', 64002, 'pending', ?)`
     ).bind("cmd-t214-exec", "machine-t214b", "ses_t214_exec", now).run();
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, message_thread_id, status, created_at)
-       VALUES (?, ?, ?, 'kill', '', '8248645256', 64002, 'pending', ?)`
+       VALUES (?, ?, ?, 'kill', '', '1000000001', 64002, 'pending', ?)`
     ).bind("cmd-t214-kill", "machine-t214b", "ses_t214_kill", now + 1).run();
 
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, message_thread_id, status, created_at)
-       VALUES (?, ?, ?, 'mcp_list', '', '8248645256', 64002, 'pending', ?)`
+       VALUES (?, ?, ?, 'mcp_list', '', '1000000001', 64002, 'pending', ?)`
     ).bind("cmd-t214-mcp", "machine-t214b", "ses_t214_mcp", now + 2).run();
 
     const res1 = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-t214b/next"), "machine-t214b");
@@ -2637,7 +2637,7 @@ describe("poll and ack endpoints", () => {
     const now = Date.now();
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-       VALUES (?, ?, ?, 'execute', 'echo test', '8248645256', 'pending', ?)`
+       VALUES (?, ?, ?, 'execute', 'echo test', '1000000001', 'pending', ?)`
     ).bind("cmd-t214-nothread", "machine-t214c", "ses_t214_nothread", now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-t214c/next"), "machine-t214c");
@@ -2661,7 +2661,7 @@ describe("poll and ack endpoints", () => {
     // Insert a command and lease it
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at, leased_at)
-       VALUES (?, ?, NULL, 'execute', 'do something', '8248645256', 'leased', ?, ?)`,
+       VALUES (?, ?, NULL, 'execute', 'do something', '1000000001', 'leased', ?, ?)`,
     ).bind("ack-target-cmd", "machine-ack-test", now - 5000, now - 5000).run();
 
     const req = makeRequest("https://worker/commands/ack-target-cmd/ack", { method: "POST" });
@@ -2691,7 +2691,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'mcp_list', '', ?, 'pending', ?)`,
-    ).bind("mcp-list-cmd-1", "machine-mcp", "sess-mcp-1", "8248645256", now).run();
+    ).bind("mcp-list-cmd-1", "machine-mcp", "sess-mcp-1", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-mcp/next");
     const res = await handlePollNext(env.DB, env, req, "machine-mcp");
@@ -2701,7 +2701,7 @@ describe("poll and ack endpoints", () => {
     expect(body.commandId).toBe("mcp-list-cmd-1");
     expect(body.commandType).toBe("mcp_list");
     expect(body.sessionId).toBe("sess-mcp-1");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
     expect(body.command).toBeUndefined();
     expect(body.serverName).toBeUndefined();
   });
@@ -2711,7 +2711,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'model_list', '', ?, 'pending', ?)`,
-    ).bind("model-list-cmd-1", "machine-model", "sess-model-1", "8248645256", now).run();
+    ).bind("model-list-cmd-1", "machine-model", "sess-model-1", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-model/next");
     const res = await handlePollNext(env.DB, env, req, "machine-model");
@@ -2721,7 +2721,7 @@ describe("poll and ack endpoints", () => {
     expect(body.commandId).toBe("model-list-cmd-1");
     expect(body.commandType).toBe("model_list");
     expect(body.sessionId).toBe("sess-model-1");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
     expect(body.command).toBeUndefined();
     expect(body.model).toBeUndefined();
   });
@@ -2731,7 +2731,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'mcp_enable', ?, ?, 'pending', ?)`,
-    ).bind("mcp-enable-cmd-1", "machine-mcp-en", "sess-mcp-en-1", "my-server", "8248645256", now).run();
+    ).bind("mcp-enable-cmd-1", "machine-mcp-en", "sess-mcp-en-1", "my-server", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-mcp-en/next");
     const res = await handlePollNext(env.DB, env, req, "machine-mcp-en");
@@ -2742,7 +2742,7 @@ describe("poll and ack endpoints", () => {
     expect(body.commandType).toBe("mcp_enable");
     expect(body.sessionId).toBe("sess-mcp-en-1");
     expect(body.serverName).toBe("my-server");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
   });
 
   it("handlePollNext returns sessionId only for tag_top", async () => {
@@ -2750,7 +2750,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'tag_top', '', ?, 'pending', ?)`,
-    ).bind("tag-top-cmd-1", "machine-tag-top", "sess-tag-top-1", "8248645256", now).run();
+    ).bind("tag-top-cmd-1", "machine-tag-top", "sess-tag-top-1", "1000000001", now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-tag-top/next"), "machine-tag-top");
     const body = await res.json() as Record<string, unknown>;
@@ -2763,7 +2763,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, metadata_json, status, created_at)
        VALUES (?, ?, ?, 'quote', ?, ?, ?, 'pending', ?)`,
-    ).bind("quote-cmd-1", "machine-quote", "sess-quote-1", "/quote 5", "8248645256",
+    ).bind("quote-cmd-1", "machine-quote", "sess-quote-1", "/quote 5", "1000000001",
            JSON.stringify({ pick: { kind: "last", n: 5 }, full: false }), now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-quote/next"), "machine-quote");
@@ -2779,7 +2779,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, metadata_json, status, created_at)
        VALUES (?, ?, ?, 'tag_set', ?, ?, ?, 'pending', ?)`,
-    ).bind("tag-set-cmd-1", "machine-tag-set", "sess-tag-ctx-1", "billing", "8248645256",
+    ).bind("tag-set-cmd-1", "machine-tag-set", "sess-tag-ctx-1", "billing", "1000000001",
            JSON.stringify({ targetSessionId: "ses_other" }), now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-tag-set/next"), "machine-tag-set");
@@ -2795,7 +2795,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'tag_set', ?, ?, 'pending', ?)`,
-    ).bind("tag-set-cmd-2", "machine-tag-set-2", "sess-tag-ctx-2", "billing", "8248645256", now).run();
+    ).bind("tag-set-cmd-2", "machine-tag-set-2", "sess-tag-ctx-2", "billing", "1000000001", now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-tag-set-2/next"), "machine-tag-set-2");
     const body = await res.json() as Record<string, unknown>;
@@ -2809,7 +2809,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, metadata_json, status, created_at)
        VALUES (?, ?, ?, 'tag_set_dir', ?, ?, ?, 'pending', ?)`,
-    ).bind("tag-dir-cmd-1", "machine-tag-dir", "sess-tag-ctx-3", "fbm", "8248645256",
+    ).bind("tag-dir-cmd-1", "machine-tag-dir", "sess-tag-ctx-3", "fbm", "1000000001",
            JSON.stringify({ pattern: "/home/dev/projects/mono/.worktrees/*" }), now).run();
 
     const res = await handlePollNext(env.DB, env, makeRequest("https://worker/machines/machine-tag-dir/next"), "machine-tag-dir");
@@ -2824,7 +2824,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'mcp_disable', ?, ?, 'pending', ?)`,
-    ).bind("mcp-disable-cmd-1", "machine-mcp-dis", "sess-mcp-dis-1", "my-server", "8248645256", now).run();
+    ).bind("mcp-disable-cmd-1", "machine-mcp-dis", "sess-mcp-dis-1", "my-server", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-mcp-dis/next");
     const res = await handlePollNext(env.DB, env, req, "machine-mcp-dis");
@@ -2835,7 +2835,7 @@ describe("poll and ack endpoints", () => {
     expect(body.commandType).toBe("mcp_disable");
     expect(body.sessionId).toBe("sess-mcp-dis-1");
     expect(body.serverName).toBe("my-server");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
   });
 
   it("handlePollNext returns sessionId and model for model_set type", async () => {
@@ -2843,7 +2843,7 @@ describe("poll and ack endpoints", () => {
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
        VALUES (?, ?, ?, 'model_set', ?, ?, 'pending', ?)`,
-    ).bind("model-set-cmd-1", "machine-model-set", "sess-model-set-1", "anthropic/claude-sonnet-4-5", "8248645256", now).run();
+    ).bind("model-set-cmd-1", "machine-model-set", "sess-model-set-1", "anthropic/claude-sonnet-4-5", "1000000001", now).run();
 
     const req = makeRequest("https://worker/machines/machine-model-set/next");
     const res = await handlePollNext(env.DB, env, req, "machine-model-set");
@@ -2854,7 +2854,7 @@ describe("poll and ack endpoints", () => {
     expect(body.commandType).toBe("model_set");
     expect(body.sessionId).toBe("sess-model-set-1");
     expect(body.model).toBe("anthropic/claude-sonnet-4-5");
-    expect(body.chatId).toBe("8248645256");
+    expect(body.chatId).toBe("1000000001");
   });
 });
 
@@ -4512,11 +4512,11 @@ describe("topics module and topicName", () => {
       });
 
       const pushFrom = (m: SlackMachine, sessionId: string, notificationId: string) =>
-        send(sessionId, { notificationId, text: `notice ${notificationId}`, title: "SCCM node development scoping", dir: "/home/dev/projects/mono" }, m.key, both);
+        send(sessionId, { notificationId, text: `notice ${notificationId}`, title: "Node development scoping", dir: "/home/dev/projects/mono" }, m.key, both);
 
       it("reproduces the incident: a push from the other workspace and one from the owner leave the owner's row intact", async () => {
         const sessionId = await seedSession(owner.machineId, "mono");
-        const topic = await seedSlackTopic(sessionId, owner.machineId, owner.ws, "SCCM · ~/projects/mono");
+        const topic = await seedSlackTopic(sessionId, owner.machineId, owner.ws, "Node scoping · ~/projects/mono");
         const otherAlerts = await seedAlerts(other.ws);
 
         // 1. The other machine's push. It must not be threaded into a conversation that belongs to
@@ -5599,7 +5599,7 @@ describe("dispatch boundary outcome log and error catch (5a-T2)", () => {
       new Request("https://worker/notifications/send", {
         method: "POST",
         headers: authHeaders,
-        body: JSON.stringify({ sessionId: "nonexistent", chatId: "8248645256", text: "hello" }),
+        body: JSON.stringify({ sessionId: "nonexistent", chatId: "1000000001", text: "hello" }),
       }),
       env,
     );

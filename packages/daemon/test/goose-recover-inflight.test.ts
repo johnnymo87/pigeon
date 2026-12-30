@@ -730,7 +730,7 @@ describe("recoverGooseTurns (Commit 2)", () => {
     expect(s.inbox.get("cmd_r2")?.status).toBe("done");
   });
 
-  describe("Queued rows recovery (Spec bead eng-agent-platform-555.17)", () => {
+  describe("Queued rows recovery", () => {
     it("recovers sent rows first, then hands queued rows in created order to runner.enqueueRecovered without waiting to settle", async () => {
       const s = newStorage();
       const session = createSession(s, "ses_q_rec");

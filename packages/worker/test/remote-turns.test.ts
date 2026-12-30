@@ -1,5 +1,5 @@
 /**
- * Remote goose worker turn-event relay, worker side (eng-agent-platform-ul4.30).
+ * Remote goose worker turn-event relay, worker side.
  */
 import { env } from "cloudflare:test";
 import { describe, it, expect, beforeAll, beforeEach } from "vitest";

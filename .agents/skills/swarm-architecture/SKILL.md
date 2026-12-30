@@ -11,7 +11,7 @@ Use this before changing the swarm tables, routes, arbiter scheduling, envelope 
 
 ## Why It Exists
 
-OpenCode serve's `POST /session/<id>/prompt_async` has a race: concurrent requests targeting the same session from **different** `x-opencode-directory` headers bypass the per-session busy guard, producing parallel LLM turns and 400 "does not support assistant message prefill" from Anthropic. This bit us in COPS-6107 when a swarm of 5 sessions tried to message each other directly.
+OpenCode serve's `POST /session/<id>/prompt_async` has a race: concurrent requests targeting the same session from **different** `x-opencode-directory` headers bypass the per-session busy guard, producing parallel LLM turns and 400 "does not support assistant message prefill" from Anthropic. This bit us when a swarm of 5 sessions tried to message each other directly.
 
 The swarm subsystem fixes the race **architecturally** by making the daemon the single writer to opencode serve for cross-session messages: every `swarm_send` call POSTs to the daemon, the daemon persists durably, and a per-target arbiter ensures at most one `prompt_async` is in flight per target session at any time.
 

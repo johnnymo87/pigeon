@@ -40,7 +40,7 @@ afterEach(() => {
 
 // ─── fixtures ──────────────────────────────────────────────────────────────
 
-const ALLOWED = "8248645256"; // the numeric chat a binding had in the Telegram days
+const ALLOWED = "1000000001"; // the numeric chat a binding had in the Telegram days
 const SHARED = "test-api-key";
 
 let counter = 0;

@@ -149,13 +149,13 @@ const gooseRunners = config.gooseAcpUrl
             // Auto-approve tool calls only in confirmed own runs, using allow_once.
             // On goose 1.48+ the option set starts with allow_always, which rewrites
             // ~/.config/goose/permission.yaml host-wide and is immediately honoured by
-            // the running serve (bead eng-agent-platform-1o9). An unattended client must
+            // the running serve. An unattended client must
             // never select allow_always.
             // Furthermore, honkd offers pending requests verbatim to EVERY attached viewer,
             // and any viewer's answer settles it for all viewers. Answering in another
             // client's run decides that client's tool call. So auto-approve only in confirmed
             // own turns with allow_once; leave others' requests to their owner, and unknown
-            // never authorizes (bead eng-agent-platform-555.18).
+            // never authorizes.
             permissionPolicy: ownRunPolicy,
             log: (m, f) => console.log(`[goose] ${m}`, f ?? ""),
             // `sessionId` here is GOOSE's, off the socket -- not pigeon's, which
@@ -576,7 +576,7 @@ poller = config.workerUrl && config.workerApiKey && config.machineId
               },
             }
           : {}),
-        // Remote goose worker turn events (eng-agent-platform-ul4.30).
+        // Remote goose worker turn events.
         ...(remoteTurnRelay && remoteTurnsClient
           ? {
               onTurnEvents: async (items: unknown[]) => {

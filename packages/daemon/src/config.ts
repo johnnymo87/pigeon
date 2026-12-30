@@ -20,7 +20,7 @@ export interface DaemonConfig {
    */
   honkBin?: string;
   /**
-   * Explicit path to eng-agent-platform's `model-switch` CLI
+   * Explicit path to the fleet `model-switch` CLI
    * (`PIGEON_MODEL_SWITCH_BIN`), used to pin a `/launch --model` goose session
    * to its model. Optional and probed like ocTagsBin; absent everywhere means
    * no pin, which is right on a machine with no fleet model switch.

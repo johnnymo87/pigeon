@@ -128,8 +128,8 @@ describe("chat addresses", () => {
     expect(teamIdOfChat("slack:T0CFG")).toBe("T0CFG");
   });
   it("teamIdOfChat is null for anything else", () => {
-    expect(teamIdOfChat("8248645256")).toBeNull();
-    expect(teamIdOfChat(8248645256)).toBeNull();
+    expect(teamIdOfChat("1000000001")).toBeNull();
+    expect(teamIdOfChat(1000000001)).toBeNull();
     expect(teamIdOfChat("slack:")).toBeNull();
     expect(teamIdOfChat("slackT1")).toBeNull();
   });

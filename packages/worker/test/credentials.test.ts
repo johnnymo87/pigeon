@@ -52,7 +52,7 @@ async function seedCommand(commandId: string, machineId: string): Promise<void> 
   await env.DB.prepare(
     `INSERT OR REPLACE INTO commands (command_id, machine_id, session_id, command_type, command,
                                       chat_id, status, created_at)
-     VALUES (?, ?, NULL, 'execute', 'x', '8248645256', 'leased', ?)`,
+     VALUES (?, ?, NULL, 'execute', 'x', '1000000001', 'leased', ?)`,
   )
     .bind(commandId, machineId, Date.now())
     .run();

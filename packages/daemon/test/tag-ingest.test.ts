@@ -9,12 +9,12 @@ import {
   type TagCommandDeps,
 } from "../src/worker/tag-ingest";
 
-// Captured verbatim from `oc-tags top --days 14` on cloudbox.
+// Format captured from `oc-tags top --days 14`, values anonymised.
 const TOP_OUTPUT = [
   "   dollars  session_id                        title                                     directory",
   "--------------------------------------------------------------------------------------------------------------",
-  "   $524.08  ses_f966a4af3ffeIXwkQcs07oAfBL    COPS-6757 STEP 3 fulfiller dating         /home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3",
-  "   $305.41  ses_fca8c2910ffelugfbyTBCqvDdN    Labor day                                 /home/dev/projects/salmon-of-knowledge",
+  "   $524.08  ses_f966a4af3ffeIXwkQcs07oAfBL    PROJ-1234 batch pipeline refactor         /home/dev/projects/example-service/.worktrees/proj-1234",
+  "   $305.41  ses_fca8c2910ffelugfbyTBCqvDdN    Labor day                                 /home/dev/projects/analytics-app",
   " $1,222.58  ses_fdde36346ffeVDd8gsL7G9f0UV    LGTM timer: NYC hours, early stop         /home/dev/projects/workstation",
   "    $46.57  ses_1b57e2661ffeFV8tcxhsxkTTjI                                              /home/dev/projects/mono",
 ].join("\n");
@@ -23,7 +23,7 @@ const EMOJI_TOP_OUTPUT = [
   "   dollars  session_id                        title                                     directory",
   "--------------------------------------------------------------------------------------------------------------",
   "    $10.00  ses_aaaaaaaaaaaaaaaaaaaaaa0001    xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🐛  /home/dev/projects/mono",
-  "     $9.00  ses_aaaaaaaaaaaaaaaaaaaaaa0002    😀😀😀yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy   /home/dev/projects/salmon-of-knowledge",
+  "     $9.00  ses_aaaaaaaaaaaaaaaaaaaaaa0002    😀😀😀yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy   /home/dev/projects/analytics-app",
 ].join("\n");
 
 function makeDeps(overrides: Partial<TagCommandDeps> = {}): TagCommandDeps {
@@ -62,8 +62,8 @@ describe("parseTopOutput", () => {
     expect(rows[0]).toEqual({
       dollars: 524.08,
       sessionId: "ses_f966a4af3ffeIXwkQcs07oAfBL",
-      title: "COPS-6757 STEP 3 fulfiller dating",
-      directory: "/home/dev/projects/culinary-operations-server/.worktrees/cops-6757-step3",
+      title: "PROJ-1234 batch pipeline refactor",
+      directory: "/home/dev/projects/example-service/.worktrees/proj-1234",
     });
   });
 
@@ -106,7 +106,7 @@ describe("parseTopOutput", () => {
     expect(rows[0]!.title).toBe("x".repeat(39) + "\u{1F41B}");
     expect(rows[0]!.directory).toBe("/home/dev/projects/mono");
     expect(rows[1]!.title).toBe("\u{1F600}".repeat(3) + "y".repeat(36));
-    expect(rows[1]!.directory).toBe("/home/dev/projects/salmon-of-knowledge");
+    expect(rows[1]!.directory).toBe("/home/dev/projects/analytics-app");
   });
 
   it("takes the column widths from the header rather than hardcoding them", () => {
@@ -149,10 +149,10 @@ describe("ingestTagTopCommand", () => {
 
     const text = sentText(deps);
     expect(text).toContain("$524.08");
-    expect(text).toContain("COPS-6757 STEP 3 fulfiller dating");
+    expect(text).toContain("PROJ-1234 batch pipeline refactor");
     // Home and the projects root are noise on a phone.
-    expect(text).toContain("culinary-operations-server/.worktrees/cops-6757-step3");
-    expect(text).not.toContain("/home/dev/projects/culinary");
+    expect(text).toContain("example-service/.worktrees/proj-1234");
+    expect(text).not.toContain("/home/dev/projects/example-service");
     // Tap-to-copy: the whole command prefix, ready to paste and append a tag.
     expect(text).toContain("/tag ses_f966a4af3ffeIXwkQcs07oAfBL");
     // Entities, never Markdown.

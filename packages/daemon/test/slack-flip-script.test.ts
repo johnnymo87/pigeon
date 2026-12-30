@@ -9,13 +9,13 @@ import { describe, it, expect } from "vitest";
 import * as script from "../../worker/scripts/slack-flip.mjs";
 
 const CFG = {
-  teamId: "T0CLL1EQAM6",
-  appId: "A0CKTHXA7Q9",
+  teamId: "T0123456789",
+  appId: "A0123456789",
   domain: "pigeon-devbox",
   botToken: "xoxb-1-2-abcdefghijklmnop",
   userToken: "xoxp-1-2-3-abcdefghijklmnop",
   signingSecret: "0123456789abcdef0123456789abcdef",
-  ownerUserId: "U0CKTGLSULR",
+  ownerUserId: "U0123456789",
 };
 const SECRET_BITS = [CFG.botToken, CFG.userToken, CFG.signingSecret];
 
@@ -86,7 +86,7 @@ function fakeDeps(opts: {
 const base = (argv: string[]) =>
   script.parseArgs([...argv, "--worker-url", "https://worker.test", "--key-file", "/keys/worker"]);
 
-const moved = (sessionId: string, key: string) => ({ sessionId, key, outcome: "moved", chatId: "slack:T0CLL1EQAM6", messageThreadId: 2 ** 40 + 1, created: true });
+const moved = (sessionId: string, key: string) => ({ sessionId, key, outcome: "moved", chatId: "slack:T0123456789", messageThreadId: 2 ** 40 + 1, created: true });
 
 describe("slack-flip.mjs", () => {
   it("parses its arguments strictly", () => {

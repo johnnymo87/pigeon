@@ -15,7 +15,7 @@ import { deleteBySession, finalize, getBySession, markOpen, renameProvisional, r
 import { resolveTopic } from "../src/topic-manager";
 
 /** A numeric chat id of the Telegram days: no transport exists for it. */
-const TG_CHAT = "8248645256";
+const TG_CHAT = "1000000001";
 const SLACK_CHAT = "slack:T0SEAM";
 /** A second chat of the same transport: the CAS tests only need two distinct addresses. */
 const OTHER_CHAT = "slack:T0OTHER";
@@ -44,7 +44,7 @@ describe("transportForChat", () => {
   it("recognises slack addresses by prefix only", () => {
     expect(isSlackChatId("slack:T123")).toBe(true);
     expect(isSlackChatId("-1001234")).toBe(false);
-    expect(isSlackChatId(8248645256)).toBe(false);
+    expect(isSlackChatId(1000000001)).toBe(false);
     expect(isSlackChatId("slackT123")).toBe(false);
   });
 

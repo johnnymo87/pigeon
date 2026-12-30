@@ -425,7 +425,7 @@ export interface AppOptions {
   /**
    * Tap invoked on every validated `POST /goose/turn-event` BEFORE `getByBackendSessionId`,
    * `notify=false`, and `own_turn` filters so remote-launched sessions relay all turns back
-   * to their launching machine (eng-agent-platform-ul4.30).
+   * to their launching machine.
    */
   onGooseTurnEvent?: (ev: RawHookTurnEvent) => void;
   /**
@@ -1567,7 +1567,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         return Response.json({ ...result.listing, relay_send: opts.swarmRelaySend === true });
       }
 
-      // Remote goose workers launched from this machine (eng-agent-platform-ul4.30):
+      // Remote goose workers launched from this machine:
       // returns each remote worker row with its relayed turns, plus `inbound_session_ids`
       // (sessions launched ON this machine by another machine, so local stall-watch skips them).
       if (request.method === "GET" && url.pathname === "/swarm/remote-workers") {

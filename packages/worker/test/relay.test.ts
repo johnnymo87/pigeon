@@ -476,7 +476,7 @@ describe("hand-out on GET /machines/:id/next", () => {
     await relay(KEY_A);
     await env.DB.prepare(
       `INSERT INTO commands (command_id, machine_id, session_id, command_type, command, chat_id, status, created_at)
-       VALUES ('rly-cmd-1', ?, ?, 'execute', 'do it', '8248645256', 'pending', ?)`,
+       VALUES ('rly-cmd-1', ?, ?, 'execute', 'do it', '1000000001', 'pending', ?)`,
     )
       .bind(B, S_ON_B, Date.now())
       .run();

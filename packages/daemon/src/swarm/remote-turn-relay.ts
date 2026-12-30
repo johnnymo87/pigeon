@@ -1,5 +1,5 @@
 /**
- * Remote goose worker turn-event relay (B-side producer + A-side consumer, eng-agent-platform-ul4.30).
+ * Remote goose worker turn-event relay (B-side producer + A-side consumer).
  *
  * B side (target host, e.g. devbox or macbook):
  *   - Receives raw honkd `/goose/turn-event` bodies via `onTurnEvent()` BEFORE `notify`/`own_turn` filters.

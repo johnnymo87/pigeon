@@ -1,7 +1,7 @@
 # Telegram Forum Topics Implementation Plan
 
 > **✅ SHIPPED 2026-07-31.** `TELEGRAM_TOPICS_ENABLED` is `"true"` in production (worker
-> `5c7381f3`), the daemon points at supergroup `-1004391832753`, and topics are being created
+> `5c7381f3`), the daemon points at supergroup `-1001111111111`, and topics are being created
 > per session. **Follow-on work has moved to
 > [`2026-07-31-delivery-hardening-roadmap.md`](2026-07-31-delivery-hardening-roadmap.md)**
 > (bead `pigeon-l0w`). This file remains the authoritative record of *why* each guard in the
@@ -362,7 +362,7 @@ Single test file: `npx vitest run test/<file>.test.ts` from inside the package d
   - ### ✅ THE MANUAL DM SWIPE-REPLY CHECK IS DONE (2026-07-27) — the assumption HOLDS.
     Three consecutive adversarial reviews asked for this. A swipe-reply of `/mcp list` to a session
     notification in the production DM produced exactly one `commands` row:
-    `command_type=mcp_list`, `chat_id=8248645256`, **`message_thread_id=NULL`**, `status=acked`.
+    `command_type=mcp_list`, `chat_id=1000000001`, **`message_thread_id=NULL`**, `status=acked`.
     - **A private chat does NOT carry `message_thread_id`.** That is the single external fact the whole
       flag-off path was resting on, and it is now measured rather than assumed.
     - Observable without a flag flip because T2.14 stores the field **unconditionally** (`topicsEnabled`
@@ -374,7 +374,7 @@ Single test file: `npx vitest run test/<file>.test.ts` from inside the package d
       regardless of deployed version. And after the F2 fix the flag-off path no longer *depends* on this
       fact — the guard is gated — so this is now belt-and-braces rather than load-bearing. Both are good.
   - ### ✅ ALL FOUR `pigeon-cev` QUESTIONS ANSWERED AGAINST THE LIVE API (2026-07-28) — bead CLOSED.
-    Supergroup **"Pigeon V2"**, `-1004391832753`, `is_forum: true`; bot verified `administrator` with
+    Supergroup **"Pigeon V2"**, `-1001111111111`, `is_forum: true`; bot verified `administrator` with
     `can_manage_topics` and `can_delete_messages` (via `getChatMember` — note `getChatAdministrators`
     omits bots by design, so an id-bot's admin list showing only the human is expected, not a fault).
     Answered with **direct `curl` probes and no flag flip**: create → post → close → post → reopen →
@@ -1753,7 +1753,7 @@ Document the manual setup: create supergroup → enable Topics → add bot → p
    1. **Apply the additive D1 DDL to production first** (`topics` table, `commands.message_thread_id`).
       **[rev2-plan]** The reviewed draft had deploy-then-DDL. That bricks command ingestion: T2.14 makes `queueCommand`'s INSERT and `pollNextCommand`'s SELECT reference `commands.message_thread_id` **unconditionally** (`d1-ops.ts:73-81`, `:119-131`) — the feature flag gates *behavior*, not SQL text. Deploying first means the next webhook command from any machine dies with `no such column`. Additive DDL is backwards-compatible with the currently-deployed code, so DDL-first is safe in both directions.
    2. Deploy with `TELEGRAM_TOPICS_ENABLED` **off**; confirm no behavior change.
-   3. Create the supergroup; add its id to `ALLOWED_CHAT_IDS` **alongside** `8248645256`, so in-flight notifications to the old DM do not start 403ing mid-flight.
+   3. Create the supergroup; add its id to `ALLOWED_CHAT_IDS` **alongside** `1000000001`, so in-flight notifications to the old DM do not start 403ing mid-flight.
    4. Flip the flag — it is **strict `=== "true"`** (T2.2), so `"True"`/`"TRUE"`/`"1"` all silently leave topics **off**. Fail-safe by design, but confirm the deployed value is exactly `true` rather than assuming the flip took. Then update the `TELEGRAM_CHAT_ID` sops secret per machine and restart daemons.
    5. Burn in per `daemon-cutover-burnin`, **watching worker logs for 429 frequency**.
    6. After burn-in, drop the old chat id.

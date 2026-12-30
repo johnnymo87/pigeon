@@ -469,7 +469,7 @@ export interface PollerCallbacks {
    */
   onLaunchItems?: (items: unknown[]) => Promise<void>;
   /**
-   * Remote goose worker turn events from a poll response (eng-agent-platform-ul4.30),
+   * Remote goose worker turn events from a poll response,
    * awaited after `onLaunchItems` and before command dispatch.
    */
   onTurnEvents?: (items: unknown[]) => Promise<void>;

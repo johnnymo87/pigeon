@@ -16,7 +16,7 @@ Slack resource beyond the ones listed here is created without asking Jonathan.
 |---|---|---|---|
 | Machine id (`CCR_MACHINE_ID`, used in the manifest and the secret names) | `devbox` | `cloudbox` | `macbook` |
 | Workspace name | `pigeon devbox` | `pigeon cloudbox` | `pigeon macbook` unless Jonathan names it otherwise |
-| Workspace owner | `jonathan.mohrbacher@gmail.com` | same | same |
+| Workspace owner | `<owner-email>` | same | same |
 | Preferred URL | `pigeon-devbox.slack.com` | `pigeon-cloudbox.slack.com` | `pigeon-macbook.slack.com` |
 | Channels created here | `#alerts`, `#em-alerts` | `#alerts` | `#alerts` |
 | App | `pigeon devbox`, from the rendered manifest | `pigeon cloudbox` | `pigeon macbook` |
@@ -115,7 +115,7 @@ token rotation off (rotated tokens expire in 12 h, and nothing in the worker ref
 
 ### 2. Create the workspace
 
-1. `https://slack.com/get-started#/createnew`, sign in as `jonathan.mohrbacher@gmail.com`. The
+1. `https://slack.com/get-started#/createnew`, sign in as `<owner-email>`. The
    six-character code arrives in Gmail; read it with `gws` on devbox (the `using-gws` skill).
 2. Workspace name: `pigeon <box>` (table above). Your name: `Jonathan`.
 3. Skip inviting anyone.
@@ -339,12 +339,12 @@ Filled in by `pigeon-4ogz.7`.
 
 | Machine | Team id | App id | Domain | Owner id | Mobile follows desktop | Real-mute test |
 |---|---|---|---|---|---|---|
-| devbox | `T0CLL1EQAM6` | `A0CKTHXA7Q9` | `pigeon-devbox` | `U0CKTGLSULR` | desktop pref off; phone unchecked | fail |
-| cloudbox | `T0CLL4Y8HL0` | `A0CKRJH4FPU` | `pigeon-cloudbox` | `U0CKLESTD45` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
-| macbook | `T0CKTMDR0AV` | `A0CKTN5CD8R` | `pigeon-macbook` | `U0CKKHX34MR` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
+| devbox | `<team-id>` | `<app-id>` | `pigeon-devbox` | `<owner-user-id>` | desktop pref off; phone unchecked | fail |
+| cloudbox | `<team-id>` | `<app-id>` | `pigeon-cloudbox` | `<owner-user-id>` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
+| macbook | `<team-id>` | `<app-id>` | `pigeon-macbook` | `<owner-user-id>` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
 
-Done 2026-11-20 by `pigeon-4ogz.7`. Bot users: devbox `U0CKPNC3TKQ`, cloudbox `U0CKVFC4MEG`,
-macbook `U0CKLGY0F37`. Webhook channel: `#alerts` in each. `#em-alerts` (devbox) is `C0CKPMQ81AA`.
+Done 2026-11-20 by `pigeon-4ogz.7`. Bot users: devbox `<bot-user-id>`, cloudbox `<bot-user-id>`,
+macbook `<bot-user-id>`. Webhook channel: `#alerts` in each. `#em-alerts` (devbox) is `<channel-id>`.
 Configs are staged in workstation `secrets/devbox.yaml` (workstation #880), and devbox's webhook
 as `pigeon_slack_alarm_webhook`. The cloudbox and macbook webhooks are **not** staged: devbox cannot
 write `secrets/cloudbox.yaml` (it is encrypted only to cloudbox's key). `.10`/`.11` read them off

@@ -120,8 +120,8 @@ class FakeInflightStore implements GooseInflightStore {
 
 /**
  * The runner is tested against a scripted fake of the ACP client rather than a
- * socket. The socket is exercised elsewhere (ws-transport tests, and the live
- * probes recorded in bead eng-agent-platform-drm); what needs pinning here is
+ * socket. The socket is exercised elsewhere (ws-transport tests and live
+ * probes); what needs pinning here is
  * the LIFECYCLE, and the lifecycle's whole reason for existing is a timing
  * property — that delivery returns while the turn is still running.
  */
@@ -308,7 +308,7 @@ describe("GooseSessionRunner turn lifecycle", () => {
     // THE load-bearing property of this whole module. The worker lease is 60s
     // and the poller acks only after the delivery handler returns, so awaiting
     // a multi-minute turn would lapse the lease, redeliver the command, and
-    // issue a SECOND prompt into the live turn. See bead eng-agent-platform-drm.
+    // issue a SECOND prompt into the live turn.
     const { runner, client } = makeRunner();
 
     const res = await runner.deliver("c1", "do the thing");
@@ -2290,7 +2290,7 @@ describe("GooseSessionRunner liveness probing", () => {
     });
   });
 
-  describe("Queueing and serialization (spec bead eng-agent-platform-555.17)", () => {
+  describe("Queueing and serialization", () => {
     it("message during own run with run id -> steer", async () => {
       const { runner, client, inflight } = makeRunner();
       client.ownership = "own";
@@ -2349,7 +2349,7 @@ describe("GooseSessionRunner liveness probing", () => {
       expect(r4.inflight.get("c2_norunid")?.state).toBe("queued");
 
       // 5. Recovered turn whose run the session/load replay confirmed own: steers
-      // (bead eng-agent-platform-555.26; it used to queue regardless of ownership).
+      // (it used to queue regardless of ownership).
       const r5 = makeRunner();
       r5.client.ownership = "own";
       r5.client.setRunId("20260918_1", "run_rec");
@@ -2926,7 +2926,7 @@ describe("GooseSessionRunner liveness probing", () => {
     });
   });
 
-  describe("bead eng-agent-platform-555.18: permission deferred notice", () => {
+  describe("permission deferred notice", () => {
     it("posts notice once per turn when deferred/held during pigeon's own tracked turn", async () => {
       const { runner, stops } = makeRunner();
       await runner.deliver("cmd-perm-1", "do work");

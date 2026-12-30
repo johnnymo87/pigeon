@@ -307,7 +307,7 @@ export const HELD_REQUESTS_CAP = 50;
  *
  * NOTE: allow_always rewrites ~/.config/goose/permission.yaml host-wide,
  * which the running serve honours immediately. It must never be selected
- * by an unattended client (bead eng-agent-platform-1o9).
+ * by an unattended client.
  */
 export const MEASURED_GOOSE_PERMISSION_OPTIONS = [
   { optionId: "allow_always", kind: "allow_always", name: "Always Allow" },
@@ -317,7 +317,7 @@ export const MEASURED_GOOSE_PERMISSION_OPTIONS = [
 ];
 
 /**
- * Policy helper for unattended goose runs (beads eng-agent-platform-555.18 & 1o9):
+ * Policy helper for unattended goose runs:
  *  - ownership "own" (honk or bare): choose option with kind === "allow_once"
  *    (fall back to optionId === "allow_once"); if none, refuse.
  *    NEVER choose allow_always (guarded and converted to refuse).
@@ -382,7 +382,7 @@ export type GooseExtensionSpec =
  * and what `honk launch` / `honk chat` sessions receive on goose 1.60+.
  *
  * History:
- * - 2026-09-23 (`eng-agent-platform-8jk`, goose 1.48.0): set to
+ * - 2026-09-23 (goose 1.48.0): set to
  *   `[developer, analyze, todo, skills]`, excluding `summon` because subagents
  *   had no hook guard and inherited all parent tools, and `chatrecall` as low
  *   value at the time.
@@ -471,13 +471,13 @@ export interface GooseAcpClientOptions {
    * config.yaml -- which on the machine this was written for meant handing
    * every session `summon` (the `delegate` tool, whose subagents get no hook
    * policy at all), `Extension Manager` (which can enable further extensions at
-   * runtime), and `scheduler`. Bead eng-agent-platform-li6.
+   * runtime), and `scheduler`.
    *
    * So pigeon always names the set itself, and a caller that wants something
    * different must say so.
    *
    * Note this cannot narrow below the floor -- extensions are additive under
-   * ACP and nothing a client sends subtracts (bead eng-agent-platform-jio).
+   * ACP and nothing a client sends subtracts.
    * Floor-only still ships `shell`, `edit` and `write`; it closes the policy
    * escape and the self-widening, not the session's teeth.
    */
@@ -1004,7 +1004,7 @@ export class GooseAcpClient {
    *
    * Then VERIFIES what actually loaded rather than trusting that the request was
    * honoured. A serve on another version, or one started with `--with-builtin
-   * summon`, would otherwise reintroduce li6 silently -- the request would look
+   * summon`, would otherwise reintroduce unintended builtins silently -- the request would look
    * right in the diff and the session would be wide open. The response carries
    * `_meta.extensionResults` for exactly this (acp/response_builder.rs:80-94).
    *
@@ -1033,13 +1033,13 @@ export class GooseAcpClient {
   /**
    * Refuses a session whose loaded set is not EXACTLY floor + requested.
    *
-   * Surplus: something loaded that nobody asked for -- the li6 bug. A
+   * Surplus: something loaded that nobody asked for. A
    * `success: false` surplus still counts; it was ATTEMPTED, and that it failed
    * this time says nothing about the next serve restart.
    *
    * Missing: something expected did not load, or reported `success: false`.
    * Without this a session with no `developer` is accepted and dies on its first
-   * real command (bead eng-agent-platform-8jk).
+   * real command.
    *
    * Throws rather than warns. The session does exist on the serve at this point
    * and is left behind, but it is never prompted and so never runs a turn.
@@ -1126,8 +1126,8 @@ export class GooseAcpClient {
        * This prompt resends a turn on a NEW connection (a reconnect mid-turn, or
        * recovery after a pigeon restart). Against honkd, a `session/load` is sent
        * first, so honkd replays the session's history to this socket and the
-       * replayed `synth_<crid>` echo shows whether the active run is ours
-       * (bead eng-agent-platform-555.26). Without it the run stays "unknown"
+       * replayed `synth_<crid>` echo shows whether the active run is ours.
+       * Without it the run stays "unknown"
        * until it ends: honkd gives a honk-aware viewer no run state on attach,
        * and a same-crid resend joins the run with no echo.
        *
@@ -1905,8 +1905,8 @@ export function refuse(options: PermissionParams["options"]): string | undefined
  * Human decision (2026-11-02, Jonathan): rename goose/honk sessions when a
  * coordinator reassigns a worker. Renames only; executes nothing.
  *
- * Human decision (2026-10-30, confirmed 2026-11-16, Jonathan; bead
- * eng-agent-platform-555.26): `session/load`, sent only to honkd and only
+ * Human decision (2026-10-30, confirmed 2026-11-16, Jonathan):
+ * `session/load`, sent only to honkd and only
  * before a reattaching resend, so pigeon can tell from the replayed history
  * whether the run it rejoined is its own. honkd answers the frame itself
  * (viewer.rs): it attaches the socket and replays its log. If the session is

@@ -1,6 +1,6 @@
 /**
  * Recognising text that goose would run as a command rather than read as a
- * prompt (eng-agent-platform-555.22).
+ * prompt.
  *
  * goose checks every prompt before the model sees it
  * (`crates/goose/src/agents/execute_commands.rs`, `parse_slash_command` and

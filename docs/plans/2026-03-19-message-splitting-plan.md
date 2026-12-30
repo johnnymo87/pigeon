@@ -393,7 +393,7 @@ describe("TelegramNotificationService", () => {
     const service = new TelegramNotificationService(
       storage,
       "bot-token",
-      "8248645256",
+      "1000000001",
       () => 2_000,
       fetchMock,
     );
@@ -411,10 +411,10 @@ describe("TelegramNotificationService", () => {
     expect(result.token).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const tokenRecord = storage.sessionTokens.validate(result.token, "8248645256", 2_001);
+    const tokenRecord = storage.sessionTokens.validate(result.token, "1000000001", 2_001);
     expect(tokenRecord?.sessionId).toBe("sess-1");
 
-    const replyMapped = storage.replyTokens.lookup("8248645256", "1234", 2_001);
+    const replyMapped = storage.replyTokens.lookup("1000000001", "1234", 2_001);
     expect(replyMapped).toBe(result.token);
   });
 
@@ -438,7 +438,7 @@ describe("TelegramNotificationService", () => {
     const service = new TelegramNotificationService(
       storage,
       "bot-token",
-      "8248645256",
+      "1000000001",
       () => 2_000,
       fetchMock,
     );
@@ -459,8 +459,8 @@ describe("TelegramNotificationService", () => {
     expect((fetchMock as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(1);
 
     // All sent messages should map to the same token via reply routing
-    const mapped100 = storage.replyTokens.lookup("8248645256", "100", 2_001);
-    const mapped101 = storage.replyTokens.lookup("8248645256", "101", 2_001);
+    const mapped100 = storage.replyTokens.lookup("1000000001", "100", 2_001);
+    const mapped101 = storage.replyTokens.lookup("1000000001", "101", 2_001);
     expect(mapped100).toBe(result.token);
     expect(mapped101).toBe(result.token);
   });

@@ -46,9 +46,9 @@ itself.
 |---|---|
 | Worker version | `9619cdf5-511a-4853-8e82-014a64b976f8` (2026-08-02, roadmap F3) — `/health` verified `ok` |
 | `TELEGRAM_TOPICS_ENABLED` | `"true"` |
-| `ALLOWED_CHAT_IDS` | `8248645256,-1004391832753,-1004232934695` — **three now**; a peer track added the third. Both migration ids stay until Cycle 7b |
-| Supergroup | "Pigeon V2", `-1004391832753`, `is_forum: true` |
-| Daemon `TELEGRAM_CHAT_ID` | `-1004391832753` (sops, cloudbox) |
+| `ALLOWED_CHAT_IDS` | `1000000001,-1001111111111,-1002222222222` — **three now**; a peer track added the third. Both migration ids stay until Cycle 7b |
+| Supergroup | "Pigeon V2", `-1001111111111`, `is_forum: true` |
+| Daemon `TELEGRAM_CHAT_ID` | `-1001111111111` (sops, cloudbox) |
 | Branch | `feat/forum-topics-phase2`, fast-forwarded to `origin/main` |
 
 **Rollback is the flag, not a code revert.** Set `TELEGRAM_TOPICS_ENABLED = "false"` in
@@ -1348,7 +1348,7 @@ blast radius but **do not cure the outage**.
   **Deployed to Cloudflare 2026-08-01**, worker version `8d8952ad-6471-4384-85f7-4eabb63a0d7e`;
   `/health` returns ok. The `[vars]` revert trap was checked **before** deploying and the deploy output
   confirms both survived: `TELEGRAM_TOPICS_ENABLED = "true"` and
-  `ALLOWED_CHAT_IDS = "8248645256,-1004391832753"` — both chat ids still allowed, as §0 requires until 7b.
+  `ALLOWED_CHAT_IDS = "1000000001,-1001111111111"` — both chat ids still allowed, as §0 requires until 7b.
   **Honest limit on production verification, stated rather than papered over.** The usual step
   ("verify the effect in production") does **not** apply cleanly here. The *common* path
   (`TOPIC_NOT_MODIFIED` → `markOpen`) behaves **identically** before and after this change — that is the
@@ -1421,7 +1421,7 @@ blast radius but **do not cure the outage**.
   **Deployed to Cloudflare 2026-08-01**, worker version `62d7c94a-a32d-40f3-a3a0-71cd823203ce`;
   `/health` returns ok. The `[vars]` revert trap (`pigeon-cev` item 1) was checked **before** deploying
   and the deploy output confirms both survived: `TELEGRAM_TOPICS_ENABLED = "true"` and
-  `ALLOWED_CHAT_IDS = "8248645256,-1004391832753"` — **both chat ids still allowed**, which §0 requires
+  `ALLOWED_CHAT_IDS = "1000000001,-1001111111111"` — **both chat ids still allowed**, which §0 requires
   until the migration is closed out in 7b.
   **This is the §1.-1 pattern resolving exactly as that hazard predicts:** the deliberate swallow was
   the whole bug once its dramatic trigger turned out to be fictional, and the fix is to make the
@@ -1487,7 +1487,7 @@ original intent — is preserved; intra-session inversion is now impossible.
   in D1 named an explicit trigger: build it if 429s recur on more than a handful of days. Flip day
   produced a burst, but confirm it recurs rather than being the one-off `/current-state` fan-out that
   Cycle 0 already fixed. **Blocked on 6d** — the gate is blind while the daemon-direct path exists.
-- [ ] **7b.** Drop `8248645256` from `ALLOWED_CHAT_IDS`. **Last, and only after a full burn-in.**
+- [ ] **7b.** Drop `1000000001` from `ALLOWED_CHAT_IDS`. **Last, and only after a full burn-in.**
   Irreversible in practice.
 
 ---
