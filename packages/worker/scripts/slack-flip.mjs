@@ -16,26 +16,25 @@
  * it sees the secret, so a run that starts before the secret change has reached the worker just
  * waits (up to two minutes).
  *
- * Runs on devbox for every machine, because all three workspace configs live in devbox's sops
- * (workstation secrets/devbox.yaml, key pigeon_slack_workspace_<machine>). The config is
+ * Runs on devbox for every machine, because all the workspace configs live in devbox's sops
+ * (/var/lib/workstation-secrets/devbox.yaml, key pigeon_slack_workspace_<machine>). The config is
  * decrypted with the devbox age key (sudo) unless --config gives a 0600 file or "-" (stdin).
  * It goes to wrangler on stdin, never argv, and is never printed: only its ids are.
  *
- * Options: --sops-file <path> (default ~/projects/workstation/secrets/devbox.yaml),
+ * Options: --sops-file <path> (default /var/lib/workstation-secrets/devbox.yaml),
  * --worker-url <url>, --key-file <path> (this machine's worker key, default
  * /run/secrets/pigeon_worker_key; any machine's key may rehome any machine).
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MACHINE_ID_PATTERN } from "./machine-key.mjs";
 import { DEFAULT_BASE_URL, checkConfig } from "./slack-manifest.mjs";
 
 export const WORKER_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const D1_DATABASE = "pigeon-router";
-export const DEFAULT_SOPS_FILE = join(homedir(), "projects/workstation/secrets/devbox.yaml");
+export const DEFAULT_SOPS_FILE = "/var/lib/workstation-secrets/devbox.yaml";
 export const DEFAULT_KEY_FILE = "/run/secrets/pigeon_worker_key";
 export const AGE_KEY_FILE = "/persist/sops-age-key.txt";
 /** How long to wait for a secret change to reach the worker before giving up. */

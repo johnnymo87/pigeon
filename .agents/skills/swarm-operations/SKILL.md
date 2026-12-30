@@ -188,7 +188,7 @@ The HTTP inbox only returns `handed_off`. Use the SQLite query to see all states
 
 ## Cross-Machine Relay
 
-Mechanics are in `swarm-architecture` → "Cross-Machine Relay". Both halves are off unless the `pigeon-daemon` service sets `PIGEON_SWARM_RELAY_SEND=1` (send) or `PIGEON_SWARM_RELAY_ACCEPT_FROM=<machine,…>` (receive). The env comes from the workstation repo's host configuration. Since `pigeon-k0qn.11` (2026-10-29) cloudbox, devbox and macbook each set both, accepting from the other two.
+Mechanics are in `swarm-architecture` → "Cross-Machine Relay". Both halves are off unless the `pigeon-daemon` service sets `PIGEON_SWARM_RELAY_SEND=1` (send) or `PIGEON_SWARM_RELAY_ACCEPT_FROM=<machine,…>` (receive). The env comes from the workstation repo's host configuration. Since `pigeon-k0qn.11` (2026-10-29) cloudbox, devbox and macbook, and since 2026-12-30 gamebox, each set both, accepting from the other three.
 
 ### Is it on here?
 
@@ -260,7 +260,7 @@ journalctl --namespace=pigeon -u pigeon-daemon --no-pager --since '1 hour ago' \
 
 ### Failure modes
 
-- **Every cross-machine send fails at once with "Cross-machine swarm sending is off on this machine (...)".** Sending is off on this machine: check the flag (above). Expected on a machine that is not one of cloudbox, devbox, macbook.
+- **Every cross-machine send fails at once with "Cross-machine swarm sending is off on this machine (...)".** Sending is off on this machine: check the flag (above). Expected on a machine that is not one of cloudbox, devbox, gamebox, macbook.
 - **`delivery.failed` saying the owner "cannot receive cross-machine messages yet (it still accepts the shared worker key)".** That is `receiver_not_retired`: add the owner to the worker's `SHARED_KEY_REFUSED_MACHINES` (`docs/runbooks/per-machine-credentials.md`).
 - **"does not accept cross-machine messages from this machine".** That is `not_accepted`: the owner's `PIGEON_SWARM_RELAY_ACCEPT_FROM` lacks this machine, or its daemon is rolled back or polls without the header. The worker clears a machine's accept set on a header-less poll.
 - **"the worker has no machine registered for it".** That is `unknown_session`: the target never registered (a subagent), or its daemon unregistered it after 7 idle days.

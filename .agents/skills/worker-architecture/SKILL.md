@@ -17,7 +17,7 @@ Use this skill when you need system-level understanding before debugging, deploy
 - D1 operations: `packages/worker/src/d1-ops.ts`
 - D1 schema: `packages/worker/src/d1-schema.sql`
 - Runtime state: D1 database `pigeon-router`
-- Chat transport: Slack, the only one (Telegram was deleted, `pigeon-4ogz.13`): `src/slack.ts` the only door to Slack's API, `src/slack-inbound.ts` ingress, `src/chat/slack-*.ts` config/render/transport/verify, behind the `ChatTransport` seam in `src/chat/`. A machine can post when a `SLACK_WORKSPACE_<MACHINE>` secret exists for it, else `/notifications/send` answers it `503 no_transport` (`GET /whoami` reports `transport: "slack"`, informational); see AGENTS.md "Which workspace a machine is in". All three machines (devbox, cloudbox, macbook) are on Slack.
+- Chat transport: Slack, the only one (Telegram was deleted, `pigeon-4ogz.13`): `src/slack.ts` the only door to Slack's API, `src/slack-inbound.ts` ingress, `src/chat/slack-*.ts` config/render/transport/verify, behind the `ChatTransport` seam in `src/chat/`. A machine can post when a `SLACK_WORKSPACE_<MACHINE>` secret exists for it, else `/notifications/send` answers it `503 no_transport` (`GET /whoami` reports `transport: "slack"`, informational); see AGENTS.md "Which workspace a machine is in". All four machines (devbox, cloudbox, gamebox, macbook) are on Slack.
 
 ## Core Flow
 
