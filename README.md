@@ -22,3 +22,7 @@ npm run typecheck
 ```
 
 For agent-facing project docs, architecture details, and runbooks, start at [AGENTS.md](AGENTS.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
