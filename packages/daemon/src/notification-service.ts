@@ -66,6 +66,8 @@ export function displayName(input: {
 
 export type AlertSeverity = "info" | "warning" | "error";
 
+export type PlainAlertDelivery = "worker" | "direct";
+
 export interface StopNotifier {
   /**
    * Optional: send a free-form text alert (no inline_keyboard, no token,
@@ -77,7 +79,7 @@ export interface StopNotifier {
     text: string,
     severity: AlertSeverity,
     options?: PlainAlertOptions,
-  ): Promise<void>;
+  ): Promise<PlainAlertDelivery | void>;
 }
 
 export interface PlainAlertOptions {

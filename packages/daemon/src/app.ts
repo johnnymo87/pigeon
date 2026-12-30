@@ -958,7 +958,7 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         if (typeof body.thread_ts === "string" && body.topic === undefined) {
           return Response.json({ error: "thread_ts needs a topic" }, { status: 400 });
         }
-        if (body.quotable !== undefined && typeof body.quotable !== "boolean") {
+        if (body.quotable !== undefined && body.quotable !== null && typeof body.quotable !== "boolean") {
           return Response.json({ error: "invalid_quotable" }, { status: 400 });
         }
         const quotable = body.quotable === true;
@@ -1003,10 +1003,11 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           t?.chatId?.startsWith("slack:") ? t.chatId : undefined;
         let topicChat = slackChat(resolvedTopic);
         let recreated = false;
+        let deliveredVia: "worker" | "direct" | void = undefined;
         try {
           for (;;) {
             try {
-              await notifier.sendPlainAlert(text, severity, {
+              deliveredVia = await notifier.sendPlainAlert(text, severity, {
                 ...(replyMarkup ? { replyMarkup } : {}),
                 ...(thread !== undefined ? { messageThreadId: thread } : {}),
                 ...(thread !== undefined && threadTs !== undefined ? { threadTs } : {}),
@@ -1068,10 +1069,10 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         }
 
         // Record delivered quotable posts (e.g. ./sw say) for honkd /quote (pigeon-bvoy).
-        // Only recorded when actually delivered to the named topic (not fallen back to
-        // #alerts) and bound to a session. Best-effort: a DB write error never turns a
-        // delivered Slack post into a 5xx.
-        if (quotable && topic && thread !== undefined) {
+        // Only recorded when actually delivered to the named topic via the worker (not
+        // fallen back to #alerts via the ladder or direct Slack webhook) and bound to a
+        // session. Best-effort: a DB write error never turns a delivered Slack post into a 5xx.
+        if (quotable && topic && thread !== undefined && deliveredVia !== "direct") {
           try {
             const bound = storage.sessions.getByBoundTopicKey(topic.key);
             if (bound) {

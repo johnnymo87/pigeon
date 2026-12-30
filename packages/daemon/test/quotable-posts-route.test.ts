@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app";
+import { createAlertNotifier } from "../src/alert-notifier";
 import { openStorageDb, type StorageDb } from "../src/storage/database";
 import { ChatSendError, type StopNotifier } from "../src/notification-service";
 
@@ -81,11 +82,11 @@ describe("Quotable posts: POST /alert + GET /goose/sessions/:sessionId/posts", (
       expect(posts[0]!.id).toMatch(/^post_[0-9a-f-]{36}$/);
     });
 
-    it("does NOT record when quotable is omitted or false", async () => {
+    it("does NOT record when quotable is omitted, null, or false", async () => {
       registerBoundSession("gse_coord_1", "20261230_1", "stallwatch:alpha");
       const app = makeApp();
 
-      for (const extra of [{}, { quotable: false }]) {
+      for (const extra of [{}, { quotable: null }, { quotable: false }]) {
         const res = await app(
           new Request("http://localhost/alert", {
             method: "POST",
@@ -192,6 +193,45 @@ describe("Quotable posts: POST /alert + GET /goose/sessions/:sessionId/posts", (
 
       expect(res.status).toBe(204);
       expect(sendPlainAlert).toHaveBeenCalledTimes(2);
+      expect(storage.quotablePosts.listForSession("20261230_1")).toEqual([]);
+    });
+
+    it("does NOT record when AlertNotifier falls back to direct #alerts webhook on worker failure", async () => {
+      registerBoundSession("gse_coord_1", "20261230_1", "stallwatch:alpha");
+      const directSend = vi.fn().mockResolvedValue(undefined);
+      const alertNotifier = createAlertNotifier({
+        worker: {
+          sendMessage: vi.fn().mockResolvedValue({
+            kind: "worker_failed",
+            key: "http_502",
+            cause: "worker_http",
+            reason: "HTTP 502",
+          }),
+        },
+        direct: { sendPlainAlert: directSend },
+        nowFn: () => now,
+      });
+      const app = createApp(storage, {
+        nowFn: () => now,
+        notifier: alertNotifier,
+        resolveNamedTopic,
+      });
+
+      const res = await app(
+        new Request("http://localhost/alert", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            text: "Worker failed, went direct",
+            topic: { key: "stallwatch:alpha", name: "📋 alpha" },
+            strict_topic: true,
+            quotable: true,
+          }),
+        }),
+      );
+
+      expect(res.status).toBe(204);
+      expect(directSend).toHaveBeenCalledTimes(1);
       expect(storage.quotablePosts.listForSession("20261230_1")).toEqual([]);
     });
 
