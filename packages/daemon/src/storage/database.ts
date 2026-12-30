@@ -51,7 +51,7 @@ export interface StorageDb {
   relayInbound: RelayInboundRepository;
   /** Remote launch inbound, outbound, and results-seen storage (pigeon-k0qn.17). */
   remoteLaunch: RemoteLaunchRepository;
-  /** Remote goose worker turn-event relay & registry (eng-agent-platform-ul4.30). */
+  /** Remote goose worker turn-event relay & registry. */
   remoteTurns: RemoteTurnsRepository;
   /** Delivered coordinator posts (./sw say) surfaced to honkd for /quote (pigeon-bvoy). */
   quotablePosts: QuotablePostsRepository;

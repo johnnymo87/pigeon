@@ -1,6 +1,6 @@
 # Session retitle route — plan
 
-Bead: eng-agent-platform-555.29 (child .29.2). Design reviewed by adversarial-reviewer-opus
+Design reviewed by adversarial-reviewer-opus
 ("build with changes", folded in below).
 
 ## Why

@@ -1,5 +1,5 @@
 /**
- * HTTP client for the worker's remote turn-event relay routes (eng-agent-platform-ul4.30).
+ * HTTP client for the worker's remote turn-event relay routes.
  * Wire shapes match packages/worker/src/remote-turns.ts.
  *
  * Never throws. Every call is bounded with a 10s timeout.

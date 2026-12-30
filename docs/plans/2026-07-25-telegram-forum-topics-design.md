@@ -14,7 +14,7 @@ Companion: `docs/plans/2026-07-25-telegram-forum-topics-plan.md`.
 ## Problem
 
 Every Pigeon notification from every machine and every session lands in a single
-Telegram chat (`ALLOWED_CHAT_IDS = 8248645256`, a positive id — a private DM with
+Telegram chat (`ALLOWED_CHAT_IDS = 1000000001`, a positive id — a private DM with
 the bot). At 5–15 concurrent sessions this is unusable. The reported pains:
 
 - concurrent sessions interleave
@@ -444,7 +444,7 @@ Rollout is decoupled from that setup by a worker flag `TELEGRAM_TOPICS_ENABLED`:
    except Phase 0 titles now appear in headers and the outbox chunk-duplication
    bug is fixed.
 2. Add the new supergroup id to `ALLOWED_CHAT_IDS` (`wrangler.toml:19`)
-   **alongside** the existing `8248645256`, so in-flight notifications to the old
+   **alongside** the existing `1000000001`, so in-flight notifications to the old
    DM do not start 403ing mid-flight.
 3. Flip `TELEGRAM_TOPICS_ENABLED` on; update the `TELEGRAM_CHAT_ID` sops secret
    per machine; restart daemons (see the `cross-device-deployment` skill).

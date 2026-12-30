@@ -50,7 +50,7 @@ bucket_name = "pigeon-media"
 crons = ["0 * * * *"]
 
 [vars]
-ALLOWED_CHAT_IDS = "8248645256"
+ALLOWED_CHAT_IDS = "1000000001"
 ```
 
 **Step 3: Write schema migration SQL**
@@ -752,7 +752,7 @@ export default defineWorkersConfig({
             CCR_API_KEY: "test-api-key",
             TELEGRAM_BOT_TOKEN: "test-bot-token",
             TELEGRAM_WEBHOOK_SECRET: "test-webhook-secret",
-            ALLOWED_CHAT_IDS: "8248645256",
+            ALLOWED_CHAT_IDS: "1000000001",
           },
         },
       },

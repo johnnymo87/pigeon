@@ -271,7 +271,7 @@ adds no extra request.
   same response: `tick()` is serialised behind `polling`, and a launch can block 20s or more, which
   would let items outlive their 60s lease and be handed out again.
 - **Pull sessions need a separate opt-in for remote senders.** `pull_sources: ["swarm"]` was a
-  local-trust decision (eng-agent-platform `2026-10-06-lane-swarm-design.md:19`); remote senders
+  local-trust decision (the fleet tooling's `2026-10-06-lane-swarm-design.md:19`); remote senders
   require `"swarm-remote"` as well as `"swarm"` (banking keys on `"swarm"`, so `"swarm-remote"`
   alone banks nothing). Without both the item is refused (`remote_not_accepted`) →
   `delivery.failed` back.
@@ -311,7 +311,7 @@ what `POST /swarm/relay` would answer for the caller now (`available`, `not_acce
 | goose-pull receive | works when opted in (`pull_sources: ["swarm"]`) | cross-machine only with the separate `"swarm-remote"` opt-in (§3.3) |
 | goose-pull send | works via the lane wrapper | relays like any other sender |
 | goose-acp receive | **does not work**: `gse_` fails `^ses_` (`app.ts:210`); the arbiter only knows `prompt_async` | unchanged by the relay; needs its own track (below), after which cross-machine follows from §3.3 |
-| goose-acp send | not offered: SDD §5 "inbound yes, outbound no", narrowed by §13.6 to "neither, until a sender has an identity" | superseded: see §4.1 (the lane sends since 2026-10-06; eng-agent-platform #152 proposes a goose MCP `swarm_send`) |
+| goose-acp send | not offered: SDD §5 "inbound yes, outbound no", narrowed by §13.6 to "neither, until a sender has an identity" | superseded: see §4.1 (the lane sends since 2026-10-06; a companion proposal adds a goose MCP `swarm_send`) |
 
 The goose-acp receive track is independent of the relay, roughly the same size, and starts with a
 spike: accepting `gse_` targets; a delivery path through `GooseSessionRunner` instead of
@@ -319,22 +319,21 @@ spike: accepting `gse_` targets; a delivery path through `GooseSessionRunner` in
 opt-in, because goose-acp's trust model is built on Telegram sender ids, which a swarm message does
 not have. The spike's output is §4.1.
 
-### §4.1 goose sessions as swarm targets: pigeon's side of eng-agent-platform #152 (PROPOSED)
+### §4.1 goose sessions as swarm targets: pigeon's side of the goose messaging proposal (PROPOSED)
 
 *Spike output for `pigeon-k0qn.12`, 2026-10-20. Nothing here is built. It is proposed pending
-eng-agent-platform's agreement on the pigeon-side specifics below, especially the slice 2 admission
+the fleet tooling's agreement on the pigeon-side specifics below, especially the slice 2 admission
 policy.*
 
 **Where policy stands.** The §4 table quotes SDD 555 §5 and §13.6
-(`eng-agent-platform/docs/plans/2026-08-23-555-goose-pigeon-integration-sdd.md`): "neither, until a
+(the goose-pigeon integration SDD, `2026-08-23-555-goose-pigeon-integration-sdd.md`): "neither, until a
 sender has an identity". That position has been superseded:
 
 - **Superseded for the lane on 2026-10-06** (`2026-10-06-lane-swarm-design.md` §1). Jonathan
   decided the lane sends and receives swarm, and accepted that pigeon has one shared token and does
   not check `from`. Pigeon built the receiving half as `pull_sources: ["swarm"]` banking.
-- **General capability, 2026-10-20.** eng-agent-platform's research doc
-  `docs/research/2026-10-20-opencode-goose-pigeon-messaging.md` (#152, bead
-  `eng-agent-platform-skai`) treats messaging as a general capability. It recommends:
+- **General capability, 2026-10-20.** The fleet tooling's research doc
+  (`2026-10-20-opencode-goose-pigeon-messaging.md`) treats messaging as a general capability. It recommends:
   - `gse_` as the canonical address;
   - **slice 1**, a pull mailbox with no push, plus a goose MCP server offering `swarm_send`,
     `swarm_read` and `swarm_list`;
@@ -357,7 +356,7 @@ in each slice, including the defects a pigeon-side review found in a naive slice
   readable shared token.
 - **The owner-only gate guards intent, not identity.** `goose/adapter.ts:81-105` keeps Telegram
   strangers out. Any `dev` process can already prompt a goose-acp session directly through honkd,
-  with no envelope at all; stall-watch does (eng-agent-platform
+  with no envelope at all; stall-watch does (the coordinator tooling's
   `stallwatch/honk_transport.py`). Swarm therefore adds no new
   hostile-process capability. What it adds is volume and influence from *well-meaning agents*,
   which is what the mitigations below bound.
@@ -394,7 +393,7 @@ in each slice, including the defects a pigeon-side review found in a naive slice
    returns `backend_kind` and `backend_session_id`. No change.
 
 The goose MCP server, its `AGENT_SESSION_ID` → `gse_` resolution, and the per-session-vs-per-agent
-extension-process hazard #152 names all belong to eng-agent-platform/honk, not pigeon.
+extension-process hazard #152 names all belong to the fleet tooling/honk, not pigeon.
 
 **Slice 2: push into goose-acp sessions.** The four parts ship together (#152). A naive version
 fails in specific ways, so these are requirements, not options:
@@ -451,7 +450,7 @@ fails in specific ways, so these are requirements, not options:
      all Telegram-shaped. Bypassing the adapter is what puts the envelope first.
    - **Data rule.** The envelope states that `from` is unauthenticated. The two-way lane design's
      §6.2 rule applies: a peer's text cannot widen the session's authority.
-7. **Admission: the second question for eng-agent-platform.**
+7. **Admission: the second question for the fleet tooling.**
    - **#152's position.** Default-accept with a per-session opt-out (for example `/swarm off` in the
      topic), consistent with Jonathan's 2026-10-06 dial.
    - **Pigeon's alternative.** Opt-in on `POST /goose/sessions` (`swarm_push: true`, reset when
@@ -466,7 +465,7 @@ fails in specific ways, so these are requirements, not options:
 **Same machine only.** Cross-machine delivery to any goose session comes only through Phase 2 §3.3
 and its separate `"swarm-remote"` opt-in, after the Phase 2 decision (`pigeon-k0qn.4`).
 
-**If eng-agent-platform declines push entirely**, slice 1 stands alone. If it declines slice 1 as
+**If the fleet tooling declines push entirely**, slice 1 stands alone. If it declines slice 1 as
 well, pigeon replaces today's misleading `400 to must be a session id starting with 'ses_'` for a
 `gse_` target with an explicit refusal naming the policy. The plugin treats any non-5xx/429 as
 permanent, so the status change is safe.
@@ -476,9 +475,9 @@ permanent, so the status change is safe.
   notify-sender widening, tests).
 - **Slice 2:** medium, one PR (arbiter branch, runner queue-only mode and swarm-origin routing,
   receipt callback and persisted pending check, idempotency check, admission flag, rate cap).
-- **Filing beads:** under `pigeon-k0qn.13`, once eng-agent-platform agrees.
+- **Filing beads:** under `pigeon-k0qn.13`, once the fleet tooling agrees.
 
-**What pigeon needs back from eng-agent-platform:**
+**What pigeon needs back from the fleet tooling:**
 - that the goose MCP server will opt its session's mailbox in (slice 1, item 3), and settle the
   extension-process hazard #152 names, before pigeon builds slice 1;
 - push admission: default-accept with opt-out, or opt-in (slice 2, item 7);

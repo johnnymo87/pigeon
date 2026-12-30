@@ -97,7 +97,7 @@ describe("parseTagArgs", () => {
 
 describe("isValidTag", () => {
   it("accepts ordinary tags", () => {
-    for (const t of ["billing", "fbm", "cops-6757", "team:infra", "a", "v1.2"]) {
+    for (const t of ["billing", "fbm", "proj-1234", "team:infra", "a", "v1.2"]) {
       expect(isValidTag(t)).toBe(true);
     }
   });

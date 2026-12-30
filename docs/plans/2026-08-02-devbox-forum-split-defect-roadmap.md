@@ -51,9 +51,9 @@ Devbox was moved onto its own Telegram forum supergroup, separate from cloudbox.
 
 | Fact | Value |
 |---|---|
-| Devbox supergroup | `-1004232934695` ("Pigeon Devbox", forum on, bot admin w/ `can_manage_topics`) |
-| Cloudbox supergroup | `-1004391832753` (unchanged) |
-| Old DM chat | `8248645256` — deliberately still in the allowlist |
+| Devbox supergroup | `-1002222222222` ("Pigeon Devbox", forum on, bot admin w/ `can_manage_topics`) |
+| Cloudbox supergroup | `-1001111111111` (unchanged) |
+| Old DM chat | `1000000001` — deliberately still in the allowlist |
 | Worker deployed version | `2ec415ef-fafb-43d0-b756-c2f0b9c49ce1` |
 | `wrangler.toml` commit | `54d2aa3` on `main`, **not pushed** at authoring time |
 | Devbox pigeon HEAD | `54d2aa3` (was `0bd1484` pre-migration, 255 commits behind) |
@@ -67,7 +67,7 @@ predates the migration.
 
 ### What the worker deploy did and did not change
 
-`ALLOWED_CHAT_IDS` gained `-1004232934695`. That is the entire worker change; the worker is
+`ALLOWED_CHAT_IDS` gained `-1002222222222`. That is the entire worker change; the worker is
 chat-agnostic by construction (`chatId` arrives per-notification from the daemon, every
 `topics` row carries its own `chat_id`, the reaper reads `row.chat_id`). A second supergroup
 needed no code change.
@@ -128,7 +128,7 @@ worker dropped it upstream", because worker-side failures never reach `journalct
 A plain `ping` typed into thread 6 of the devbox supergroup traversed Telegram → worker → D1 →
 daemon → plugin and reached the session, on attempt 1, with no `INVALID_PAYLOAD`.
 
-Normal text delivery on `-1004232934695` is therefore **proven working**, not merely
+Normal text delivery on `-1002222222222` is therefore **proven working**, not merely
 un-disproven. The forum split introduced no delivery regression, the 6 failures really are
 confined to W1's empty commands, and this roadmap's premise holds. W1–W4 are unblocked.
 
@@ -243,7 +243,7 @@ Recorded so nobody re-derives the wrong version from a stale summary:
 - **I undercounted 5 failures; there were 6.** The sixth landed after my grep window.
 - **The adversarial reviewer was itself wrong on one point.** It claimed devbox ran topics all
   day pre-deploy and therefore my "exposed by forum topics" story had a timeline hole. Devbox
-  was on DM `8248645256` until 21:30, so Try-2 topic routing was unreachable there; the 23
+  was on DM `1000000001` until 21:30, so Try-2 topic routing was unreachable there; the 23
   clean pre-deploy deliveries were DM swipe-replies. The exposure thesis holds.
 - **W3 (media) is a code-proven prediction, not an observed incident.** All 6 observed failures
   had `media_json NULL`. Keep the claims separate.

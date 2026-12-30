@@ -4,8 +4,7 @@ import { SESSION_TTL_MS } from "../src/storage/schema";
 import { reapStaleSessions } from "../src/session-reaper";
 
 /**
- * A session bound to a named topic is pinned against the 7-day reaper
- * (eng-agent-platform-555.20).
+ * A session bound to a named topic is pinned against the 7-day reaper.
  *
  * A stall-watch coordinator is woken straight through honkd, so pigeon sees
  * nothing of it for as long as Jonathan does not type in its topic -- easily a

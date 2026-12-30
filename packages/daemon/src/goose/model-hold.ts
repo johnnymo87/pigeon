@@ -6,7 +6,7 @@ import type { GooseModelHolder } from "./launch-ingest";
 /**
  * Pinning a `/launch --model` goose session to the model it was launched with.
  *
- * Where eng-agent-platform's fleet model switch runs (cloudbox as leader, the
+ * Where the fleet model switch runs (cloudbox as leader, the
  * Mac as follower), its controller moves idle goose WORKER sessions between
  * its pair, Opus and Neon, toward the fleet default at a cold-cache boundary.
  * A session launched with `--model claude-opus-5-5` on a Neon-default host
@@ -22,8 +22,8 @@ import type { GooseModelHolder } from "./launch-ingest";
  * already skip such sessions (`off_pair`). A machine without `model-switch`
  * has no controller, so the holder is absent there and the launch says nothing.
  *
- * `fleetPairChoice` mirrors `normalize` in eng-agent-platform
- * stallwatch/modelswitch.py; if the pair changes there, change it here.
+ * `fleetPairChoice` mirrors `normalize` in the fleet model-switch tooling;
+ * if the pair changes there, change it here.
  */
 
 const BIN_NAME = "model-switch";

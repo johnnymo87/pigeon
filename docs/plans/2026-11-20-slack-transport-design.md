@@ -22,7 +22,7 @@ channel. The worker stays the only ingress and the only normal egress; daemons k
 | D7 | Notifications (revised again 2026-11-20, after setup): **no pushes at all to start; Jonathan introduces them gradually.** The owner-mention machinery (`notifyOwner`, the named-channel and `#alerts` mention, the mention prefix on direct-alarm and em-* posts) is built, but each category is **off by default** behind config (§3 "Muting"), so turning one on later is a config change, not a code change. The workspaces are set to notify on mentions only, and no channel has a per-channel override, so with every category off nothing pushes. A real mute is impossible (setup test failed), so session channels still show unread badges. |
 | D8 | Per-workspace `#alerts` (Telegram's General). `#em-alerts` in the devbox workspace for the eternal-machinery monitors, fed by a separate app/incoming webhook (no pigeon credential). healthchecks.io moves to its built-in Slack integration (Jonathan, in its UI). |
 | D9 | Cutover per machine: the worker picks the transport per machine; devbox → cloudbox → macbook; Telegram code deleted after all three. Coordinators get their Slack channel **at the flip** through the binding move (§3); every other live session gets one on its next notification (prompt it in the TUI to bring it back). No history migration: old conversation stays readable in Telegram until step 9. Three Slack apps generated from one manifest in the repo, one per workspace (no OAuth distribution). Slash commands keep their names (except `/rename`, a Slack built-in: it becomes **`/retitle`**, §2). |
-| D10 | Workspaces are owned by `jonathan.mohrbacher@gmail.com` and named like the Telegram groups: `pigeon <box>`. An agent (the planning session) creates them and their apps, with Jonathan's OK (2026-11-20); verification codes are read through `gws` on devbox. A user token for unarchive is approved. |
+| D10 | Workspaces are owned by `<owner-email>` and named like the Telegram groups: `pigeon <box>`. An agent (the planning session) creates them and their apps, with Jonathan's OK (2026-11-20); verification codes are read through `gws` on devbox. A user token for unarchive is approved. |
 
 ## Design
 
@@ -96,7 +96,7 @@ channel. The worker stays the only ingress and the only normal egress; daemons k
 
 - One manifest template in the repo (`packages/worker/slack/manifest.template.json`) and a
   script that renders it per machine. Runbook `docs/runbooks/slack-workspace-setup.md`. The agent
-  (D10) creates the workspace (`pigeon <box>`, owner `jonathan.mohrbacher@gmail.com`), creates
+  (D10) creates the workspace (`pigeon <box>`, owner `<owner-email>`), creates
   `#alerts`, creates the app from the rendered manifest, installs it (choosing `#alerts` for the
   incoming webhook), and stores the credentials. All three workspaces can be created from devbox;
   only the Mac's daemon config needs the Mac. Signup is a web flow with no API, so it needs a
@@ -312,7 +312,7 @@ a coordinated cross-repo change after the deletion.
   `{text}`, same 4096 cap, same healthchecks.io failure contract; tests pinning the Telegram URL
   change with them). Workstation PR.
 - **healthchecks.io:** switch its integrations to Slack (Jonathan, UI).
-- **stall-watch / agent-wait / lanes (eng-agent-platform):** contract unchanged, nothing breaks at
+- **stall-watch / agent-wait / lanes (the coordinator tooling):** contract unchanged, nothing breaks at
   the flip. Follow-ups: "Telegram topic" wording in coordinator prompts and the `sw` skill; pacing
   and 4000-char parts can relax; `in_reply_to_quote` is now always empty. A bead in that repo.
 - **honk:** "Telegram" wording and `honk telegram`. A bead in honk.
@@ -435,12 +435,12 @@ shortcuts (a possible later "act on this message" path); the plugin's `stripMark
 - **`/alert` to General**: `opencode-drift-alert` (~30 units across cloudbox/devbox/darwin:
   lgtm failure units, trunk-drift-detector, disk-watch, lane-deadman, …), lgtm `sendAlert`
   (merge notices fall back to one Telegram message, 3800-char cap).
-- **stall-watch (eng-agent-platform)** — deepest consumer: named topics `stallwatch:<tag>`,
+- **stall-watch (the coordinator tooling)** — deepest consumer: named topics `stallwatch:<tag>`,
   link buttons (cap 8), `strict_topic`, coordinators bound via `/goose/sessions named_topic`,
   replies via `/pull/*` with `source == "telegram-reply"` + `in_reply_to(_quote)`, topic rename,
   Telegram limits hard-coded (4000-char parts, UTF-16, 3.5 s pacing). agent-wait reuses it.
-- **deps lanes (eng-agent-platform)**: goose-pull sessions with `telegram-reply`; already
-  dual-transport — Slack app "Deps Worker" in the company workspace reads thread replies into
+- **deps lanes (the fleet tooling)**: goose-pull sessions with `telegram-reply`; already
+  dual-transport — a Slack app in the company workspace reads thread replies into
   `/pull/drain`-shaped rows (`source:"slack-reply"`). Precedent.
 - **honk/honkd**: registers goose sessions "so it gets a Telegram topic", announce `/stop`,
   turn hooks, `honk telegram` subcommand.
@@ -449,8 +449,7 @@ shortcuts (a possible later "act on this message" path); the plugin's `stripMark
 
 ### Slack today
 
-- Only the company workspace (remarkable-foods.slack.com). Apps there need IT approval
-  (ETSD tickets: lgtm2 ETSD-35832, Deps Worker ETSD-35716). Tokens only on cloudbox (sops)
+- Only the company workspace. Apps there need IT approval. Tokens only on cloudbox (sops)
   and the Mac (Keychain); **devbox has no Slack credential**.
 
 ### Slack facts that constrain the design

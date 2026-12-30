@@ -72,7 +72,7 @@ export default {
           return handleLaunchRelayAck(db, env, request);
         }
 
-        // Remote goose worker turn events (eng-agent-platform-ul4.30). Machine credentials only.
+        // Remote goose worker turn events. Machine credentials only.
         if (path === "/turns/relay" && method === "POST") {
           return handleTurnRelay(db, env, request);
         }

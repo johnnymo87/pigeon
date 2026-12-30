@@ -14,7 +14,7 @@ resolution branch, `/current-state` only reports TUIs launched as
 `opencode` TUIs** (launched as plain `opencode`, typically via `:terminal
 opencode` in neovim) — which is how the user runs much of their work (e.g. 6 bare
 TUIs in the `mono` repo root, each showing a different session). Those sessions
-(e.g. "COPS-4774 simulation reboot", "runaway gemini") never appear.
+(e.g. "simulation reboot", "runaway gemini") never appear.
 
 A bare TUI's session id is **not** in its argv/cwd/environ/fds, and (opencode
 1.16.2) the bare TUI serves its API only in-process via bun Worker RPC against a

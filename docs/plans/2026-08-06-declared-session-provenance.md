@@ -90,7 +90,7 @@ The leak that motivated this work:
 ```
 session_id: ses_028e8009bffeFjD1ejvf7ZrAVk
 title:      'PR review'
-cwd:        /home/dev/projects/culinary-operations-server/.worktrees/pr-4618
+cwd:        /home/dev/projects/example-app/.worktrees/pr-4618
 notify:     1
 ```
 
@@ -1231,4 +1231,4 @@ re-awakened. Revisit at a 90-day retention if the table ever becomes visible in 
 
 **Session directory as a signal.** Already refuted, twice:
 `docs/plans/2026-07-31-delivery-hardening-roadmap.md:967-973` and the leaked session's own
-cwd (`.../culinary-operations-server/.worktrees/pr-4618`).
+cwd (`.../example-app/.worktrees/pr-4618`).

@@ -1,7 +1,6 @@
 # Goose sessions own cross-machine work — design
 
-Bead: honk-9qf.29 (honk tracker). Reported by goose session `gse_df575c91-…` (bead
-eng-agent-platform-1jrt.1), which had to use an opencode relay session to launch a Mac session and
+Bead: honk-9qf.29 (honk tracker). Reported by goose session `gse_df575c91-…`, which had to use an opencode relay session to launch a Mac session and
 forward its replies. Jonathan approved building it 2026-11-04.
 
 ## Goal

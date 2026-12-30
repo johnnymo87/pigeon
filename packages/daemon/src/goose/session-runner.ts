@@ -22,8 +22,7 @@
  * session on the machine, not just this one. Nothing in `finishTurn` may throw --
  * hence the layered try/catch and the last-resort log.
  *
- * WHAT WAS MEASURED, rather than assumed (goose 1.48.0, 2026-09-18, recorded in
- * bead eng-agent-platform-drm):
+ * WHAT WAS MEASURED, rather than assumed (goose 1.48.0, 2026-09-18):
  *
  *  - `session/update` notifications are the only streaming surface. Assistant
  *    text arrives as `agent_message_chunk`; `tool_call`/`tool_call_update`/
@@ -859,7 +858,7 @@ export class GooseSessionRunner {
             clientReqId: row.commandId,
             resumeOnly: true,
             // A fresh client after a restart: replay the session so the run can
-            // be confirmed as ours (bead eng-agent-platform-555.26).
+            // be confirmed as ours.
             reattach: true,
           });
           await this.onPromptOutcome(turn, row.promptText, outcome);
@@ -955,7 +954,7 @@ export class GooseSessionRunner {
   /**
    * Sends `text` to goose and returns WITHOUT waiting for the turn.
    *
-   * Deliver outcome contract (Spec bead eng-agent-platform-555.17):
+   * Deliver outcome contract:
    * ok: true  meta.mode "prompt" | "steered" | "queued" | "already-running" | "already-queued"
    * ok: false only for permanent refusals (e.g. steer-timeout)
    * throw only before anything was saved or sent
@@ -993,7 +992,7 @@ export class GooseSessionRunner {
     // Otherwise (foreign/unknown ownership, no run id yet, or swarm behind a non-empty queue) -> enqueue.
     // A recovered turn (picked up after a pigeon restart) steers too once its run is
     // confirmed own: the reattaching resend replays the session with session/load,
-    // and the replay is what confirms it (bead eng-agent-platform-555.26). Until
+    // and the replay is what confirms it. Until
     // then its ownership is "unknown" and messages queue, as before.
     if (this.turn) {
       if (origin === "swarm" && this.queue.length > 0) {
@@ -1737,8 +1736,7 @@ export class GooseSessionRunner {
 
       try {
         // reattach: this resend is on a new socket, so ask honkd to replay the
-        // session first and let the replay confirm whose run it rejoins
-        // (bead eng-agent-platform-555.26).
+        // session first and let the replay confirm whose run it rejoins.
         const promptOpts: {
           clientReqId: string;
           resumeOnly?: boolean;

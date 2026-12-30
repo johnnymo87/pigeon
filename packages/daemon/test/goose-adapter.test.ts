@@ -286,7 +286,7 @@ describe("GooseAcpAdapter delivery contract", () => {
 });
 
 /**
- * Sender allowlist (eng-agent-platform-555.19), the same rule goose-pull applies.
+ * Sender allowlist, the same rule goose-pull applies.
  *
  * A goose session has a shell. The worker's chat allowlist admits every member
  * of an allowed group chat, so without this anyone in the forum could type a
@@ -358,7 +358,7 @@ describe("GooseAcpAdapter sender allowlist", () => {
 });
 
 /**
- * goose commands typed into a pinned session's topic (eng-agent-platform-555.22).
+ * goose commands typed into a pinned session's topic.
  */
 describe("GooseAcpAdapter refuses goose commands for a pinned session", () => {
   const pinned = () => session({ boundTopicKey: "stallwatch:mono" });
@@ -419,7 +419,7 @@ describe("GooseAcpAdapter refuses goose commands for a pinned session", () => {
   });
 });
 
-/** Reply-quote context in the goose prompt (eng-agent-platform-555.21). */
+/** Reply-quote context in the goose prompt. */
 describe("GooseAcpAdapter carries what a message replied to", () => {
   it("prefixes the replied-to bot message", async () => {
     const { adapter, delivered } = makeAdapter({ kind: "ok" });

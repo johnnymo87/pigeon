@@ -186,7 +186,7 @@ CREATE TABLE IF NOT EXISTS machine_launch_accept (
   updated_at  INTEGER NOT NULL
 );
 
--- Remote goose worker turn events (eng-agent-platform-ul4.30): target machine B relays
+-- Remote goose worker turn events: target machine B relays
 -- honkd turn.started / turn.ended events for swarm_launch'd sessions back to launching machine A.
 -- Kept 24h while queued/leased (covers sleeping laptops), pruned after 7d once settled.
 CREATE TABLE IF NOT EXISTS remote_turn_events (

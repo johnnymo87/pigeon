@@ -47,7 +47,7 @@ afterEach(() => {
 
 // ─── fixtures ──────────────────────────────────────────────────────────────
 
-const ALLOWED = "8248645256"; // a numeric chat id of the Telegram days, as an old daemon still sends it
+const ALLOWED = "1000000001"; // a numeric chat id of the Telegram days, as an old daemon still sends it
 const SHARED = "test-api-key";
 
 let counter = 0;

@@ -436,7 +436,7 @@ describe("GooseAcpClient", () => {
     });
   });
 
-  describe("bead eng-agent-platform-1o9: permission options and allow_always guard", () => {
+  describe("permission options and allow_always guard", () => {
     it("refuse() picks reject_once from the measured option set", () => {
       expect(refuse(MEASURED_GOOSE_PERMISSION_OPTIONS)).toBe("reject_once");
     });
@@ -512,7 +512,7 @@ describe("GooseAcpClient", () => {
     });
   });
 
-  describe("bead eng-agent-platform-555.18: answer goose permission requests only in pigeon's own runs", () => {
+  describe("answer goose permission requests only in pigeon's own runs", () => {
     it("own honk run -> allow_once answered", async () => {
       const peer = new FakePeer();
       peer.onRequest = (msg, p) => {
@@ -2034,7 +2034,7 @@ describe("GooseAcpClient session/update notifications", () => {
 });
 
 describe("R9: session/new is a containment decision, not a transport detail", () => {
-  // Bead eng-agent-platform-li6. goose 1.48.0 acp/server.rs:581-611: a
+  // goose 1.48.0 acp/server.rs:581-611: a
   // session/new carrying neither recipe_extensions nor goose_extensions falls
   // back to get_enabled_extensions_with_config -- the HOST's config.yaml. On
   // the machine this runs on that meant every pigeon session was handed
@@ -3775,7 +3775,7 @@ describe("R9: session/new is a containment decision, not a transport detail", ()
 
 
 
-describe("bead eng-agent-platform-555.26: session/load replay recovers run ownership on reattach", () => {
+describe("session/load replay recovers run ownership on reattach", () => {
   function honkPeer(): FakePeer {
     const peer = new FakePeer();
     peer.onRequest = (msg, p) => {
@@ -4029,7 +4029,7 @@ describe("bead eng-agent-platform-555.26: session/load replay recovers run owner
   });
 });
 
-describe("bead eng-agent-platform-555.26: session/load at most once per session per socket", () => {
+describe("session/load at most once per session per socket", () => {
   it("a second reattaching prompt on the same socket does not load again; a new socket does", async () => {
     let peer = new FakePeer();
     const init = (msg: Record<string, unknown>, p: FakePeer) => {

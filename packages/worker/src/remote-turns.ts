@@ -1,5 +1,5 @@
 /**
- * Remote goose worker turn-event relay, worker side (eng-agent-platform-ul4.30).
+ * Remote goose worker turn-event relay, worker side.
  *
  * When machine A launches a Goose worker on machine B via `swarm_launch`, B relays
  * self-describing `turn.started` / `turn.ended` events back to A through this table:
