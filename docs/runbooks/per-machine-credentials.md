@@ -1,6 +1,6 @@
 # Runbook: per-machine worker credentials
 
-Moves each pigeon daemon (cloudbox, devbox, macbook) from the shared `CCR_API_KEY` to a
+Moves each pigeon daemon (cloudbox, devbox, macbook; gamebox started on its own key) from the shared `CCR_API_KEY` to a
 worker key of its own, so the worker, not the caller, decides which machine a request comes
 from (pigeon-k0qn.8). Cross-machine swarm delivery (Phase 2) depends on this. Design:
 `docs/plans/2026-10-21-per-machine-credentials.md`.
@@ -36,7 +36,7 @@ takes effect at once.
 All three are in the workstation repo. Only the **daemon's** start script switches to the
 machine key. The interactive-shell `CCR_API_KEY` export and any scripts keep the shared key.
 
-The worker side needs `wrangler` with Cloudflare credentials, which today means cloudbox
+The worker side needs `wrangler` with Cloudflare credentials, which cloudbox and devbox have
 (`packages/worker`, `CLOUDFLARE_API_TOKEN`).
 
 ## Prerequisites
@@ -82,19 +82,21 @@ changed for the daemon yet.
 
 ### 4. Store it
 
-- **devbox / cloudbox:** from the workstation worktree on that host, add the key to
-  `secrets/<host>.yaml` straight from the file, so it is never typed or echoed (the same
+- **devbox / cloudbox:** on that host, `git -C /var/lib/workstation-secrets
+  pull --ff-only` (the private secrets repo), then add the key to its `<host>.yaml` straight from the file, so it is never typed or echoed (the same
   pattern as the MCP-token skills). The age key is `/var/lib/sops-age-key.txt` on cloudbox
-  and `/persist/sops-age-key.txt` on devbox (`secrets/README.md`):
+  and `/persist/sops-age-key.txt` on devbox (that repo's `README.md`); commit and push it afterwards:
 
   ```bash
-  /run/wrappers/bin/sudo nix-shell -p sops -p jq --run 'k=$(jq -R . ~dev/pigeon-worker-key.<m>); SOPS_AGE_KEY_FILE=<age key> sops set secrets/<host>.yaml "[\"pigeon_worker_key\"]" "$k"; unset k'
+  /run/wrappers/bin/sudo nix-shell -p sops -p jq --run 'k=$(jq -R . ~dev/pigeon-worker-key.<m>); SOPS_AGE_KEY_FILE=<age key> sops set /var/lib/workstation-secrets/<host>.yaml "[\"pigeon_worker_key\"]" "$k"; unset k'
   ```
 
   `jq -R .` reads the first line only, so the trailing newline is not stored. Check the
-  value is the right length (`sops -d --extract '["pigeon_worker_key"]' secrets/<host>.yaml | wc -c`
+  value is the right length (`sops -d --extract '["pigeon_worker_key"]' /var/lib/workstation-secrets/<host>.yaml | wc -c`
   prints 47, or 48 with a trailing newline): an empty substitution is accepted silently. Then declare `pigeon_worker_key` next to
   `ccr_api_key` in `hosts/<host>/configuration.nix`, with the same owner and mode.
+- **gamebox** (keyed 2026-12-30): edit `gamebox.yaml` on devbox the same way, then copy it to gamebox as
+  that README shows; gamebox has no checkout of it. The daemon is in `hosts/gamebox/agent-host.nix`.
 - **macbook:** `security add-generic-password -s pigeon-worker-key -a "$USER" -w "$(cat ~/pigeon-worker-key.macbook)"`.
   The key only appears in that command's argv, briefly. Do not run it with `set -x`.
 

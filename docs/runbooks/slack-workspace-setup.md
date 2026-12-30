@@ -1,7 +1,7 @@
 # Runbook: Slack workspace and app setup (one per machine)
 
 Creates the personal Slack workspace and the pigeon app for one machine (devbox, cloudbox,
-macbook), and stages its credentials, so that the machine can later be put on
+macbook, gamebox), and stages its credentials, so that the machine can later be put on
 Slack (chat-transport phase 2, epic `pigeon-4ogz`). Spec:
 `docs/plans/2026-11-20-slack-transport-design.md` (§2 workspaces and apps, §3 Muting). Bead that
 runs this: `pigeon-4ogz.7`.
@@ -20,10 +20,17 @@ Slack resource beyond the ones listed here is created without asking Jonathan.
 | Preferred URL | `pigeon-devbox.slack.com` | `pigeon-cloudbox.slack.com` | `pigeon-macbook.slack.com` |
 | Channels created here | `#alerts`, `#em-alerts` | `#alerts` | `#alerts` |
 | App | `pigeon devbox`, from the rendered manifest | `pigeon cloudbox` | `pigeon macbook` |
-| Worker config, staged in workstation sops `secrets/devbox.yaml` | `pigeon_slack_workspace_devbox` | `pigeon_slack_workspace_cloudbox` | `pigeon_slack_workspace_macbook` |
-| `#alerts` incoming-webhook URL, in the machine's own secrets | sops `secrets/devbox.yaml` `pigeon_slack_alarm_webhook` | sops `secrets/cloudbox.yaml` `pigeon_slack_alarm_webhook` | Keychain `pigeon-slack-alarm-webhook` |
+| Worker config, staged in devbox's sops file `/var/lib/workstation-secrets/devbox.yaml` | `pigeon_slack_workspace_devbox` | `pigeon_slack_workspace_cloudbox` | `pigeon_slack_workspace_macbook` |
+| `#alerts` incoming-webhook URL, in the machine's own secrets | sops `devbox.yaml` `pigeon_slack_alarm_webhook` | sops `cloudbox.yaml` `pigeon_slack_alarm_webhook` | Keychain `pigeon-slack-alarm-webhook` |
 
-All three workspaces can be set up from devbox. The webhook for cloudbox and the Mac is carried
+gamebox (added 2026-12-30, `workstation-qay9.5`) follows the cloudbox column with `<m>` = `gamebox`;
+its webhook is in `gamebox.yaml` as `pigeon_slack_alarm_webhook`.
+
+The sops files live in the private secrets repo, cloned at `/var/lib/workstation-secrets` on
+devbox. A bare `<machine>.yaml` below means the file there (older notes say `secrets/<machine>.yaml`
+in the workstation repo, where they used to be).
+
+All the workspaces can be set up from devbox. The webhook for cloudbox and the Mac is carried
 to its machine by that machine's config bead (`pigeon-4ogz.10`, `.11`); devbox's by `.15`.
 
 The worker config is a JSON object with exactly these fields, and nothing else (the webhook URL
@@ -258,30 +265,31 @@ done
 
 Expect `ok: true` for both, `team_id` = `teamId`, and for `userToken`, `user_id` = `ownerUserId`.
 
-Stage the worker config in the workstation repo's `secrets/devbox.yaml` (from a workstation
-worktree on devbox; age key `/persist/sops-age-key.txt`), as a JSON-encoded string, so it is never
-typed or echoed:
+Stage the worker config in `/var/lib/workstation-secrets/devbox.yaml` (on devbox; age key
+`/persist/sops-age-key.txt`), as a JSON-encoded string, so it is never typed or echoed:
 
 ```bash
-/run/wrappers/bin/sudo nix-shell -p sops -p jq --run 'v=$(jq -c . ~dev/slack-workspace.<m>.json | jq -R .); SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops set secrets/devbox.yaml "[\"pigeon_slack_workspace_<m>\"]" "$v"; unset v'
+/run/wrappers/bin/sudo nix-shell -p sops -p jq --run 'v=$(jq -c . ~dev/slack-workspace.<m>.json | jq -R .); SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops set /var/lib/workstation-secrets/devbox.yaml "[\"pigeon_slack_workspace_<m>\"]" "$v"; unset v'
 ```
 
-All three machines' configs go into **devbox's** file, because the flip script runs on devbox. They
+All machines' configs go into **devbox's** file, because the flip script runs on devbox. They
 are not declared as NixOS secrets here; how the flip reads them is `pigeon-4ogz.6`'s. Check it
 round-trips (an empty value is accepted silently by `sops set`); this prints only the team id:
 
 ```bash
-/run/wrappers/bin/sudo nix-shell -p sops -p jq --run 'SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops -d --extract "[\"pigeon_slack_workspace_<m>\"]" secrets/devbox.yaml | jq -r .teamId'
+/run/wrappers/bin/sudo nix-shell -p sops -p jq --run 'SOPS_AGE_KEY_FILE=/persist/sops-age-key.txt sops -d --extract "[\"pigeon_slack_workspace_<m>\"]" /var/lib/workstation-secrets/devbox.yaml | jq -r .teamId'
 ```
 
 The webhook URL is not staged here: hand `~/slack-alarm-webhook.<m>` to the machine's config bead
-(`.15` devbox: sops `pigeon_slack_alarm_webhook` in `secrets/devbox.yaml`; `.10` cloudbox: same key
-in `secrets/cloudbox.yaml`; `.11` macbook: Keychain `pigeon-slack-alarm-webhook`), or do that
+(`.15` devbox: sops `pigeon_slack_alarm_webhook` in `devbox.yaml`; `.10` cloudbox: same key
+in `cloudbox.yaml`; `.11` macbook: Keychain `pigeon-slack-alarm-webhook`), or do that
 `sops set` now with the same pattern. The owner id is not a secret and goes into the daemon env as
 `PIGEON_SLACK_OWNER_USER_ID` and into `PIGEON_PULL_ALLOWED_USER_IDS` (those beads).
 
-Workstation changes go through a branch and PR. Delete the staging files once everything is in
-sops (or the Keychain) and the PR is merged.
+`git -C /var/lib/workstation-secrets pull --ff-only` before each `sops set`; afterwards commit and
+push the secrets repo (the workstation repo no longer holds sops files). Delete the
+staging files once everything is in sops (or the Keychain) and pushed. gamebox has no
+checkout: copy `gamebox.yaml` to it as the secrets repo's README shows, before its next rebuild.
 
 ### 9. Record and clean up
 
@@ -295,11 +303,11 @@ These need the worker holding the workspace's config, so they cannot be done at 
 the app settings page, so sign in again in a fresh throwaway profile under the same safeguards
 (code through `gws`), and sign out and delete it afterwards.
 
-1. On devbox (all three configs are in its sops), first
+1. On devbox (all the configs are in its sops), first
    `node packages/worker/scripts/slack-flip.mjs <m> on --dry-run` (lists the coordinators that will
    move), then without `--dry-run`. It is the only way to put the secret. It needs `sudo` for the
-   devbox age key, wrangler logged in, and `~/projects/workstation` current (`--sops-file` to point
-   elsewhere). It checks the D1 Slack tables exist, puts `SLACK_WORKSPACE_<M>` on stdin, waits for
+   devbox age key, wrangler logged in, and `/var/lib/workstation-secrets` current (`--sops-file` to
+   point elsewhere). It checks the D1 Slack tables exist, puts `SLACK_WORKSPACE_<M>` on stdin, waits for
    the worker to see it, and creates every bound coordinator's channel. It exits 1 if a binding was
    left behind; re-running is safe. There is no `off` and no way back to Telegram.
 2. App settings → *Event Subscriptions* → **Retry** next to the request URL. It must turn
@@ -342,6 +350,7 @@ Filled in by `pigeon-4ogz.7`.
 | devbox | `<team-id>` | `<app-id>` | `pigeon-devbox` | `<owner-user-id>` | desktop pref off; phone unchecked | fail |
 | cloudbox | `<team-id>` | `<app-id>` | `pigeon-cloudbox` | `<owner-user-id>` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
 | macbook | `<team-id>` | `<app-id>` | `pigeon-macbook` | `<owner-user-id>` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
+| gamebox | `<team-id>` | `<app-id>` | `pigeon-gamebox` | `<owner-user-id>` | desktop pref off; phone unchecked | fail (same scopes, not re-run) |
 
 Done 2026-11-20 by `pigeon-4ogz.7`. Bot users: devbox `<bot-user-id>`, cloudbox `<bot-user-id>`,
 macbook `<bot-user-id>`. Webhook channel: `#alerts` in each. `#em-alerts` (devbox) is `<channel-id>`.
@@ -349,6 +358,8 @@ Configs are staged in workstation `secrets/devbox.yaml` (workstation #880), and 
 as `pigeon_slack_alarm_webhook`. The cloudbox and macbook webhooks are **not** staged: devbox cannot
 write `secrets/cloudbox.yaml` (it is encrypted only to cloudbox's key). `.10`/`.11` read them off
 that app's *Incoming Webhooks* page with the stage-field recipe.
+
+gamebox was done 2026-12-30 by `workstation-qay9.5`: config and webhook both staged (`devbox.yaml` and `gamebox.yaml`).
 
 What setup actually looked like, differing from the steps above:
 
@@ -374,4 +385,13 @@ What setup actually looked like, differing from the steps above:
   are legacy scopes a granular app cannot request, so the app user token can never mute.
   **Fail.** The worker does not mute (`pigeon-4ogz.3`); mentions alone meet D7.
 - The onboarding creates `#all-pigeon-<m>` (the default channel, which can't be archived),
-  `#new-channel` and `#social`. The last two were archived.
+  `#new-channel` and `#social`. The last two were archived. `conversations.archive` with the app's
+  user token does it without the browser (gamebox, 2026-12-30).
+- **Slack in a background tab opens no menu or dialog** (gamebox, 2026-12-30): while
+  `document.visibilityState` is `hidden`, clicks land but nothing renders. Hold a DevTools (CDP)
+  connection open on that tab that has sent `Emulation.setFocusEmulationEnabled {enabled: true}` and
+  `Page.startScreencast` (acknowledge each `Page.screencastFrame`); then it renders without taking
+  the tab to the front of Jonathan's browser.
+- The time lists in *Allow notifications* are virtualized: scroll the list itself, then pick
+  *12:00 AM* or *Midnight*, which are not in the DOM before that. In the newer UI *Notify me about*
+  is called *What to notify you about*, and its default is *Everything*.
