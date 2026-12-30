@@ -1004,7 +1004,7 @@ export class GooseAcpClient {
    *
    * Then VERIFIES what actually loaded rather than trusting that the request was
    * honoured. A serve on another version, or one started with `--with-builtin
-   * summon`, would otherwise reintroduce li6 silently -- the request would look
+   * summon`, would otherwise reintroduce unintended builtins silently -- the request would look
    * right in the diff and the session would be wide open. The response carries
    * `_meta.extensionResults` for exactly this (acp/response_builder.rs:80-94).
    *
@@ -1033,7 +1033,7 @@ export class GooseAcpClient {
   /**
    * Refuses a session whose loaded set is not EXACTLY floor + requested.
    *
-   * Surplus: something loaded that nobody asked for -- the li6 bug. A
+   * Surplus: something loaded that nobody asked for. A
    * `success: false` surplus still counts; it was ATTEMPTED, and that it failed
    * this time says nothing about the next serve restart.
    *

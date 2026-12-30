@@ -322,7 +322,7 @@ not have. The spike's output is §4.1.
 ### §4.1 goose sessions as swarm targets: pigeon's side of the goose messaging proposal (PROPOSED)
 
 *Spike output for `pigeon-k0qn.12`, 2026-10-20. Nothing here is built. It is proposed pending
-the fleet tooling's agreement on the pigeon-side specifics below, especially the slice 2 admission
+agreement with the coordinator tooling's maintainers on the pigeon-side specifics below, especially the slice 2 admission
 policy.*
 
 **Where policy stands.** The §4 table quotes SDD 555 §5 and §13.6
@@ -342,7 +342,7 @@ sender has an identity". That position has been superseded:
 
   It is explicitly *not* for stall-watch: worker replies must not wake coordinators.
 
-This section does not reopen that policy. It adopts #152's slicing and specifies what pigeon builds
+This section does not reopen that policy. It adopts the proposal's slicing and specifies what pigeon builds
 in each slice, including the defects a pigeon-side review found in a naive slice 2.
 
 **What pigeon can and cannot offer on identity.** Nothing in this section authenticates a sender:
@@ -393,9 +393,9 @@ in each slice, including the defects a pigeon-side review found in a naive slice
    returns `backend_kind` and `backend_session_id`. No change.
 
 The goose MCP server, its `AGENT_SESSION_ID` → `gse_` resolution, and the per-session-vs-per-agent
-extension-process hazard #152 names all belong to the fleet tooling/honk, not pigeon.
+extension-process hazard named in the proposal all belong to the coordinator tooling/honk, not pigeon.
 
-**Slice 2: push into goose-acp sessions.** The four parts ship together (#152). A naive version
+**Slice 2: push into goose-acp sessions.** The four parts ship together. A naive version
 fails in specific ways, so these are requirements, not options:
 
 1. **Arbiter branch, honkd sessions only.**
@@ -450,22 +450,22 @@ fails in specific ways, so these are requirements, not options:
      all Telegram-shaped. Bypassing the adapter is what puts the envelope first.
    - **Data rule.** The envelope states that `from` is unauthenticated. The two-way lane design's
      §6.2 rule applies: a peer's text cannot widen the session's authority.
-7. **Admission: the second question for the fleet tooling.**
-   - **#152's position.** Default-accept with a per-session opt-out (for example `/swarm off` in the
+7. **Admission: the second question for the coordinator tooling's maintainers.**
+   - **Proposal's position.** Default-accept with a per-session opt-out (for example `/swarm off` in the
      topic), consistent with Jonathan's 2026-10-06 dial.
    - **Pigeon's alternative.** Opt-in on `POST /goose/sessions` (`swarm_push: true`, reset when
      absent, as `pull_sources` is). That makes the exposure a property the registering client chose
      rather than one the human must remember to remove.
    - **Pigeon can build either.** The choice is policy.
-   - **Unattended sessions stay pull-only regardless.** That includes the lane (#152 Hazards).
+   - **Unattended sessions stay pull-only regardless.** That includes the lane (per the proposal's hazards).
 8. **A per-pair rate cap** (N per sender→target per hour). It bounds the cost of an ack loop between
-   agents that do not load the opencode message-economy skill (#152 Hazards). It applies to banked
+   agents that do not load the opencode message-economy skill (per the proposal's hazards). It applies to banked
    rows too.
 
 **Same machine only.** Cross-machine delivery to any goose session comes only through Phase 2 §3.3
 and its separate `"swarm-remote"` opt-in, after the Phase 2 decision (`pigeon-k0qn.4`).
 
-**If the fleet tooling declines push entirely**, slice 1 stands alone. If it declines slice 1 as
+**If the coordinator tooling's maintainers decline push entirely**, slice 1 stands alone. If they decline slice 1 as
 well, pigeon replaces today's misleading `400 to must be a session id starting with 'ses_'` for a
 `gse_` target with an explicit refusal naming the policy. The plugin treats any non-5xx/429 as
 permanent, so the status change is safe.
@@ -477,9 +477,9 @@ permanent, so the status change is safe.
   receipt callback and persisted pending check, idempotency check, admission flag, rate cap).
 - **Filing beads:** under `pigeon-k0qn.13`, once the fleet tooling agrees.
 
-**What pigeon needs back from the fleet tooling:**
+**What pigeon needs back from the coordinator tooling's maintainers:**
 - that the goose MCP server will opt its session's mailbox in (slice 1, item 3), and settle the
-  extension-process hazard #152 names, before pigeon builds slice 1;
+  extension-process hazard named in the proposal, before pigeon builds slice 1;
 - push admission: default-accept with opt-out, or opt-in (slice 2, item 7);
 - confirmation that the slice 2 requirements above match its intent.
 

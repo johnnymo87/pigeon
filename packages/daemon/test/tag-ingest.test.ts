@@ -9,7 +9,7 @@ import {
   type TagCommandDeps,
 } from "../src/worker/tag-ingest";
 
-// Captured verbatim from `oc-tags top --days 14` on cloudbox.
+// Format captured from `oc-tags top --days 14`, values anonymised.
 const TOP_OUTPUT = [
   "   dollars  session_id                        title                                     directory",
   "--------------------------------------------------------------------------------------------------------------",

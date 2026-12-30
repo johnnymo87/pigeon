@@ -9,7 +9,7 @@ Pigeon routes notifications, replies, media, and slash commands between AI codin
 
 ## Features
 
-- **Interactive session controls from Slack:** `/launch`, `/interrupt`, `/compact`, `/kill`, `/model`, `/mcp`, `/tag`, `/retitle`, and `/quote`.
+- **Interactive session controls from Slack:** `/launch`, `/kill`, `/model`, `/tag`, `/retitle`, and `/quote` (plain messages in a session channel prompt or steer the session).
 - **Media relay:** Transfers file attachments between Slack channels and coding sessions via R2.
 - **Swarm messaging and remote launch:** Supports cross-session messaging, cross-machine relay through the worker, and remote session launch across enrolled machines.
 
