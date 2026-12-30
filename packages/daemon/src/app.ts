@@ -958,6 +958,10 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
         if (typeof body.thread_ts === "string" && body.topic === undefined) {
           return Response.json({ error: "thread_ts needs a topic" }, { status: 400 });
         }
+        if (body.quotable !== undefined && typeof body.quotable !== "boolean") {
+          return Response.json({ error: "invalid_quotable" }, { status: 400 });
+        }
+        const quotable = body.quotable === true;
         let threadTs = typeof body.thread_ts === "string" ? body.thread_ts : undefined;
         const strict = body.strict_topic === true && body.topic !== undefined;
         const topic = body.topic === undefined ? undefined : parseAlertTopic(body.topic);
@@ -1061,6 +1065,29 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           }
         } catch (err) {
           return Response.json({ error: String(err) }, { status: 502 });
+        }
+
+        // Record delivered quotable posts (e.g. ./sw say) for honkd /quote (pigeon-bvoy).
+        // Only recorded when actually delivered to the named topic (not fallen back to
+        // #alerts) and bound to a session. Best-effort: a DB write error never turns a
+        // delivered Slack post into a 5xx.
+        if (quotable && topic && thread !== undefined) {
+          try {
+            const bound = storage.sessions.getByBoundTopicKey(topic.key);
+            if (bound) {
+              storage.quotablePosts.record({
+                topicKey: topic.key,
+                sessionId: bound.sessionId,
+                backendSessionId: bound.backendSessionId,
+                text,
+                createdAt: nowFn(),
+              });
+            }
+          } catch (err) {
+            console.warn(
+              `[alert] failed to record quotable post for topic ${topic.key}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         }
 
         return new Response(null, { status: 204 });
@@ -2222,6 +2249,61 @@ export function createApp(storage: StorageDb, options: AppOptions = {}) {
           backend_session_id: sessionId,
           backend: GOOSE_BACKEND_KIND,
         });
+      }
+
+      if (
+        request.method === "GET" &&
+        url.pathname.startsWith("/goose/sessions/") &&
+        url.pathname.endsWith("/posts")
+      ) {
+        const rawSegment = url.pathname.slice(
+          "/goose/sessions/".length,
+          -"/posts".length,
+        );
+        if (!rawSegment || rawSegment.includes("/")) {
+          return Response.json({ error: "sessionId is required" }, { status: 400 });
+        }
+        let sessionId: string;
+        try {
+          sessionId = decodeURIComponent(rawSegment);
+        } catch {
+          return Response.json({ error: "invalid sessionId encoding" }, { status: 400 });
+        }
+        if (!sessionId.trim() || sessionId.includes("/")) {
+          return Response.json({ error: "sessionId is required" }, { status: 400 });
+        }
+
+        const sinceRaw = url.searchParams.get("since_ms");
+        let sinceMs: number | undefined;
+        if (sinceRaw !== null && sinceRaw !== "") {
+          if (!/^\d+$/.test(sinceRaw)) {
+            return Response.json({ error: "invalid since_ms" }, { status: 400 });
+          }
+          const parsed = Number(sinceRaw);
+          if (!Number.isSafeInteger(parsed)) {
+            return Response.json({ error: "invalid since_ms" }, { status: 400 });
+          }
+          sinceMs = parsed;
+        }
+
+        const limitRaw = url.searchParams.get("limit");
+        let limit: number | undefined;
+        if (limitRaw !== null && limitRaw !== "") {
+          if (!/^\d+$/.test(limitRaw)) {
+            return Response.json({ error: "invalid limit" }, { status: 400 });
+          }
+          const parsed = Number(limitRaw);
+          if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 1000) {
+            return Response.json({ error: "invalid limit" }, { status: 400 });
+          }
+          limit = parsed;
+        }
+
+        const posts = storage.quotablePosts.listForSession(sessionId, {
+          ...(sinceMs !== undefined ? { sinceMs } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        return Response.json({ posts });
       }
 
       if (

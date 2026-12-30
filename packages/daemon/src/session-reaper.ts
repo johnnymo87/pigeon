@@ -35,6 +35,7 @@ interface ReapResult {
   expired: number;
   orphanedQuestions: number;
   expiredInjectedPrompts: number;
+  expiredQuotablePosts: number;
   refreshedPinned: number;
   refreshedOwnership: number;
 }
@@ -179,7 +180,20 @@ export async function reapStaleSessions(deps: ReapDeps): Promise<ReapResult> {
     log(`cleaned ${expiredInjectedPrompts} expired injected prompt records`);
   }
 
-  return { reaped, expired, orphanedQuestions, expiredInjectedPrompts, refreshedPinned, refreshedOwnership };
+  const expiredQuotablePosts = deps.storage.quotablePosts.cleanupExpired(now);
+  if (expiredQuotablePosts > 0) {
+    log(`cleaned ${expiredQuotablePosts} expired quotable post records`);
+  }
+
+  return {
+    reaped,
+    expired,
+    orphanedQuestions,
+    expiredInjectedPrompts,
+    expiredQuotablePosts,
+    refreshedPinned,
+    refreshedOwnership,
+  };
 }
 
 interface StartReaperDeps extends ReapDeps {
