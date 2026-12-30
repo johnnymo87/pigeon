@@ -185,7 +185,7 @@ Ask the human first. Do it after all three daemons have been verified on their o
 stable for a while, because rollback via the marker file stops working for a retired machine.
 
 1. In `packages/worker/wrangler.toml` `[vars]`, set
-   `SHARED_KEY_REFUSED_MACHINES = "cloudbox,devbox,macbook"` and deploy the worker. The
+   `SHARED_KEY_REFUSED_MACHINES = "cloudbox,devbox,macbook,gamebox"` and deploy the worker. The
    shared key can then no longer poll, ack, register or unregister as those machines. It
    still works for everything else, so the shell export and scripts keep working.
 2. `*` refuses the shared key on every route. Use it only once nothing else uses the shared
