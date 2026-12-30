@@ -30,6 +30,7 @@ import {
   PLAIN_ALERT_TIMEOUT_MS,
   ChatSendError,
   type AlertSeverity,
+  type PlainAlertDelivery,
   type PlainAlertOptions,
   type StopNotifier,
 } from "./notification-service";
@@ -100,14 +101,19 @@ class AlertNotifier {
     this.nowFn = deps.nowFn ?? (() => Date.now());
   }
 
-  async sendPlainAlert(text: string, severity: AlertSeverity, options?: PlainAlertOptions): Promise<void> {
+  async sendPlainAlert(
+    text: string,
+    severity: AlertSeverity,
+    options?: PlainAlertOptions,
+  ): Promise<PlainAlertDelivery> {
     const { worker, direct } = this.deps;
     const total = options?.timeoutMs ?? PLAIN_ALERT_TIMEOUT_MS;
     const startedAt = this.nowFn();
 
     if (!worker) {
       // Direct-only host (no worker URL): nothing is broken, so no suffix.
-      return direct!.sendPlainAlert(text, severity, options);
+      await direct!.sendPlainAlert(text, severity, options);
+      return "direct";
     }
 
     if (direct && total < DIRECT_ONLY_BELOW_MS) {
@@ -136,7 +142,7 @@ class AlertNotifier {
 
     if (outcome.kind === "sent") {
       this.workerOnlyOutageReported = false;
-      return;
+      return "worker";
     }
     if (outcome.kind === "chat_rejected") {
       throw new ChatSendError(
@@ -164,20 +170,21 @@ class AlertNotifier {
     return this.sendDirect(text, severity, options, left, outcome.reason);
   }
 
-  private sendDirect(
+  private async sendDirect(
     text: string,
     severity: AlertSeverity,
     options: PlainAlertOptions | undefined,
     timeoutMs: number,
     reason: string,
-  ): Promise<void> {
+  ): Promise<PlainAlertDelivery> {
     const r = reason.length > MAX_REASON_CHARS ? `${reason.slice(0, MAX_REASON_CHARS - 1)}…` : reason;
     const suffix = ` · sent direct; worker: ${r}`;
     const room = DIRECT_ALERT_MAX_TEXT - severityPrefix(severity).length - suffix.length;
-    return this.deps.direct!.sendPlainAlert(`${truncate(text, room)}${suffix}`, severity, {
+    await this.deps.direct!.sendPlainAlert(`${truncate(text, room)}${suffix}`, severity, {
       ...options,
       timeoutMs,
     });
+    return "direct";
   }
 
   private noteWorkerFailure(outcome: Extract<WorkerSendOutcome, { kind: "worker_failed" }>, hasDirect: boolean): void {

@@ -26,6 +26,8 @@ import { GooseInflightRepository } from "./goose-inflight-repo";
 import { initRelayInboundSchema, RelayInboundRepository } from "./relay-inbound-repo";
 import { initRemoteLaunchSchema, RemoteLaunchRepository } from "./remote-launch-repo";
 import { initRemoteTurnsSchema, RemoteTurnsRepository } from "./remote-turns-repo";
+import { initQuotablePostsSchema } from "./quotable-posts-schema";
+import { QuotablePostsRepository } from "./quotable-posts-repo";
 
 export interface StorageDb {
   db: BetterSqlite3.Database;
@@ -51,6 +53,8 @@ export interface StorageDb {
   remoteLaunch: RemoteLaunchRepository;
   /** Remote goose worker turn-event relay & registry (eng-agent-platform-ul4.30). */
   remoteTurns: RemoteTurnsRepository;
+  /** Delivered coordinator posts (./sw say) surfaced to honkd for /quote (pigeon-bvoy). */
+  quotablePosts: QuotablePostsRepository;
 }
 
 export function openStorageDb(path: string): StorageDb {
@@ -71,6 +75,7 @@ export function openStorageDb(path: string): StorageDb {
   initRemoteLaunchSchema(db);
   initRemoteTurnsSchema(db);
   initAlertSchema(db);
+  initQuotablePostsSchema(db);
 
   return {
     db,
@@ -90,5 +95,6 @@ export function openStorageDb(path: string): StorageDb {
     relayInbound: new RelayInboundRepository(db),
     remoteLaunch: new RemoteLaunchRepository(db),
     remoteTurns: new RemoteTurnsRepository(db),
+    quotablePosts: new QuotablePostsRepository(db),
   };
 }

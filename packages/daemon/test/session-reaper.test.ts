@@ -467,6 +467,41 @@ describe("reapStaleSessions", () => {
     expect(storage.injectedPrompts.has("ses_live", "hash_1", now)).toBe(true);
     expect(storage.injectedPrompts.has("ses_expired", "hash_2", now)).toBe(false);
   });
+
+  it("sweeps expired quotable posts older than 30 days during session reaping", async () => {
+    const storage = openStorageDb(":memory:");
+    const now = 100_000_000_000;
+    const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
+
+    storage.quotablePosts.record({
+      id: "post_keep",
+      topicKey: "stallwatch:demo",
+      sessionId: "gse_1",
+      backendSessionId: "20261230_1",
+      text: "Recent post",
+      createdAt: now - 1000,
+    });
+    storage.quotablePosts.record({
+      id: "post_old",
+      topicKey: "stallwatch:demo",
+      sessionId: "gse_1",
+      backendSessionId: "20261230_1",
+      text: "Expired post",
+      createdAt: now - thirtyDaysMs - 1000,
+    });
+
+    const result = await reapStaleSessions({
+      storage,
+      deleteSession: vi.fn(async () => {}),
+      unregisterSession: vi.fn(async () => {}),
+      nowFn: () => now,
+    });
+
+    expect(result.expiredQuotablePosts).toBe(1);
+    expect(storage.quotablePosts.listForSession("20261230_1").map((p) => p.id)).toEqual([
+      "post_keep",
+    ]);
+  });
 });
 
 describe("startSessionReaper", () => {
