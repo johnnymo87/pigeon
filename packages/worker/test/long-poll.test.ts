@@ -3,6 +3,7 @@ import { env } from "cloudflare:test";
 import d1Schema from "../src/d1-schema.sql?raw";
 import {
   handlePollNext,
+  buildPendingWorkProbeQuery,
   LONG_POLL_CHECK_INTERVAL_MS,
   LONG_POLL_MAX_TIMEOUT_S,
 } from "../src/poll";
@@ -349,5 +350,115 @@ describe("GET /machines/:id/next long polling (pigeon-xpfl)", () => {
     expect(res2.status).toBe(200);
     const body = (await res2.json()) as { command: string };
     expect(body.command).toBe("lost in transit");
+  });
+
+  it("uses machine+status handout indexes and stays O(1) rows_read despite settled history", async () => {
+    const now = 1_000_000;
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < 40; i++) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO commands (command_id, session_id, machine_id, command, chat_id, status, created_at, acked_at)
+           VALUES (?, 'ses_1', ?, 'done', 'slack:T1', 'acked', ?, ?)`,
+        ).bind(`cmd_hist_${i}`, MACHINE_ID, now - 1000 - i, now - i),
+      );
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO swarm_relay
+             (from_machine, msg_id, to_machine, to_session, from_session, item_kind, body_json, payload_sha256, status, created_at, expires_at)
+           VALUES ('cloudbox', ?, ?, 'ses_1', 'ses_0', 'message', '{}', 'h', 'delivered', ?, ?)`,
+        ).bind(`msg_hist_${i}`, MACHINE_ID, now - 1000 - i, now + 60_000),
+      );
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO remote_launch
+             (from_machine, launch_id, to_machine, from_session, item_kind, body_json, body_sha256, status, created_at, expires_at)
+           VALUES ('cloudbox', ?, ?, 'ses_1', 'launch', '{}', 'h', 'delivered', ?, ?)`,
+        ).bind(`lnch_hist_${i}`, MACHINE_ID, now - 1000 - i, now + 60_000),
+      );
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO remote_turn_events
+             (from_machine, event_id, to_machine, session_id, body_json, body_sha256, status, created_at, expires_at)
+           VALUES ('cloudbox', ?, ?, 'gse_1', '{}', 'h', 'delivered', ?, ?)`,
+        ).bind(`turn_hist_${i}`, MACHINE_ID, now - 1000 - i, now + 60_000),
+      );
+    }
+    // Also seed queued messages held for a sleeping peer (macbook) — must not be scanned by devbox's probe
+    for (let i = 0; i < 20; i++) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO swarm_relay
+             (from_machine, msg_id, to_machine, to_session, from_session, item_kind, body_json, payload_sha256, status, created_at, expires_at)
+           VALUES ('cloudbox', ?, 'macbook', 'ses_mac', 'ses_0', 'message', '{}', 'h', 'queued', ?, ?)`,
+        ).bind(`msg_mac_${i}`, now - i, now + 86_400_000),
+      );
+    }
+    await env.DB.batch(stmts);
+
+    const { sql, binds } = buildPendingWorkProbeQuery(
+      MACHINE_ID,
+      true,
+      "accept=cloudbox,macbook,gamebox; launch=cloudbox,macbook,gamebox; failures=1; turns=1",
+      now,
+    );
+
+    const eqp = await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .bind(...binds)
+      .all<{ detail: string }>();
+    const details = eqp.results.map((r) => r.detail);
+    expect(details).toContain("SEARCH commands USING INDEX idx_commands_poll (machine_id=? AND status=?)");
+    expect(details).toContain("SEARCH swarm_relay USING INDEX idx_swarm_relay_handout (to_machine=? AND status=?)");
+    expect(details).toContain("SEARCH remote_launch USING INDEX idx_remote_launch_handout (to_machine=? AND status=?)");
+    expect(details).toContain("SEARCH remote_turn_events USING INDEX idx_remote_turn_events_handout (to_machine=? AND status=?)");
+    // No expiry-index scan that would walk other machines' held rows
+    expect(details.some((d) => d.includes("_expiry"))).toBe(false);
+
+    const run = await env.DB.prepare(sql).bind(...binds).all();
+    expect(run.meta.rows_read).toBeLessThanOrEqual(10);
+  });
+
+  it("wakes up for remote_launch result when only failures=1 is advertised", async () => {
+    const sleeps: number[] = [];
+    let now = Date.now();
+    const res = await handlePollNext(
+      env.DB,
+      env,
+      makePollRequest({ timeout: "25", relayHeader: "failures=1" }),
+      MACHINE_ID,
+      {
+        nowFn: () => now,
+        sleepFn: async (ms) => {
+          sleeps.push(ms);
+          now += ms;
+          if (sleeps.length === 1) {
+            await env.DB.prepare(
+              `INSERT INTO remote_launch
+                 (from_machine, launch_id, to_machine, from_session, item_kind, body_json, body_sha256, status, created_at, expires_at)
+               VALUES ('cloudbox', 'lres_1', ?, 'ses_req', 'result', ?, 'hash', 'queued', ?, ?)`,
+            )
+              .bind(
+                MACHINE_ID,
+                JSON.stringify({
+                  launch_id: "lres_1",
+                  machine: "cloudbox",
+                  outcome: "launched",
+                  session_id: "gse_new",
+                  reason: null,
+                }),
+                now,
+                now + 15 * 60_000,
+              )
+              .run();
+          }
+        },
+      },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { launches: Array<{ item: string; launch_id: string }> };
+    expect(body.launches).toHaveLength(1);
+    expect(body.launches[0]!.item).toBe("launch_result");
+    expect(body.launches[0]!.launch_id).toBe("lres_1");
+    expect(sleeps).toHaveLength(1);
   });
 });

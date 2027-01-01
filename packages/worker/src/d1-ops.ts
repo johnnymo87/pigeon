@@ -137,10 +137,8 @@ export async function pollNextCommand(
       `SELECT command_id, session_id, command, chat_id, command_type, directory, media_json, metadata_json, message_thread_id
        FROM commands
        WHERE machine_id = ?
-         AND (
-           status = 'pending'
-           OR (status = 'leased' AND leased_at < ?)
-         )
+         AND status IN ('pending', 'leased')
+         AND (status = 'pending' OR leased_at < ?)
        ORDER BY created_at ASC
        LIMIT 1`,
     )

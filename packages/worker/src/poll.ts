@@ -155,19 +155,25 @@ interface PendingWorkProbe {
 }
 
 /**
- * Single-query probe across all four poll tables (`commands`, `swarm_relay`, `remote_launch`,
- * `remote_turn_events`) so an idle 25s long poll uses ~1 D1 query per 5s check instead of 5,
- * keeping Worker CPU time well under the Free Plan 10ms limit (pigeon-xpfl).
+ * Build the single-query probe across all four poll tables (`commands`, `swarm_relay`,
+ * `remote_launch`, `remote_turn_events`).
  *
- * Falls back to all-true if an optional table is missing (minimal test schemas).
+ * Load-bearing query-plan invariants (pigeon-xpfl):
+ * - Each subquery carries `status IN (...)` so SQLite uses the `(machine_id/to_machine, status,
+ *   created_at)` handout index instead of scanning every settled (`acked`/`delivered`/`launched`)
+ *   row for the machine.
+ * - `+expires_at` (SQLite's unary-plus index barrier) prevents SQLite from choosing
+ *   `idx_*_expiry (status, expires_at)`, which would scan other machines' held/queued rows
+ *   (e.g. messages queued for a sleeping Mac) on every 5s probe.
+ * - `remote_launch` launch + result share one `EXISTS` subquery (4 subqueries total, ~8 rows read
+ *   per idle probe).
  */
-async function probePendingWork(
-  db: D1Database,
+export function buildPendingWorkProbeQuery(
   machineId: string,
   isMachine: boolean,
   relayHeader: string | null,
   now: number,
-): Promise<PendingWorkProbe> {
+): { sql: string; binds: unknown[] } {
   const selects: string[] = [];
   const binds: unknown[] = [];
 
@@ -175,7 +181,8 @@ async function probePendingWork(
     `EXISTS(
        SELECT 1 FROM commands
        WHERE machine_id = ?
-         AND (status = 'pending' OR (status = 'leased' AND leased_at < ?))
+         AND status IN ('pending', 'leased')
+         AND (status = 'pending' OR leased_at < ?)
      ) AS has_cmd`,
   );
   binds.push(machineId, now - LEASE_TIMEOUT_MS);
@@ -191,9 +198,10 @@ async function probePendingWork(
       `EXISTS(
          SELECT 1 FROM swarm_relay
          WHERE to_machine = ?
-           AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
+           AND status IN ('queued', 'leased')
+           AND (status = 'queued' OR leased_at < ?)
            AND lease_count < ?
-           AND expires_at > ?
+           AND +expires_at > ?
            AND (${messageClause} OR ${failureClause})
        ) AS has_swarm`,
     );
@@ -202,38 +210,32 @@ async function probePendingWork(
     selects.push("0 AS has_swarm");
   }
 
+  const launchClauses: string[] = [];
+  const launchBinds: unknown[] = [];
   if (header && header.launch.length > 0) {
     const placeholders = header.launch.map(() => "?").join(",");
-    selects.push(
-      `EXISTS(
-         SELECT 1 FROM remote_launch
-         WHERE to_machine = ?
-           AND item_kind = 'launch'
-           AND from_machine IN (${placeholders})
-           AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
-           AND lease_count < ?
-           AND expires_at - ? >= ?
-       ) AS has_launch_req`,
+    launchClauses.push(
+      `(item_kind = 'launch' AND from_machine IN (${placeholders}) AND lease_count < ? AND +expires_at >= ?)`,
     );
-    binds.push(machineId, ...header.launch, now - LAUNCH_LEASE_MS, LAUNCH_MAX_LEASES, now, LAUNCH_LEASE_MS);
-  } else {
-    selects.push("0 AS has_launch_req");
+    launchBinds.push(...header.launch, LAUNCH_MAX_LEASES, now + LAUNCH_LEASE_MS);
   }
-
   if (header && header.failures) {
+    launchClauses.push(`(item_kind = 'result' AND lease_count < ? AND +expires_at > ?)`);
+    launchBinds.push(LAUNCH_RESULT_MAX_LEASES, now);
+  }
+  if (launchClauses.length > 0) {
     selects.push(
       `EXISTS(
          SELECT 1 FROM remote_launch
          WHERE to_machine = ?
-           AND item_kind = 'result'
-           AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
-           AND lease_count < ?
-           AND expires_at > ?
-       ) AS has_launch_res`,
+           AND status IN ('queued', 'leased')
+           AND (status = 'queued' OR leased_at < ?)
+           AND (${launchClauses.join(" OR ")})
+       ) AS has_launch`,
     );
-    binds.push(machineId, now - LAUNCH_LEASE_MS, LAUNCH_RESULT_MAX_LEASES, now);
+    binds.push(machineId, now - LAUNCH_LEASE_MS, ...launchBinds);
   } else {
-    selects.push("0 AS has_launch_res");
+    selects.push("0 AS has_launch");
   }
 
   if (header && header.turns) {
@@ -244,7 +246,7 @@ async function probePendingWork(
            AND status IN ('queued', 'leased')
            AND (status = 'queued' OR leased_at < ?)
            AND lease_count < ?
-           AND expires_at > ?
+           AND +expires_at > ?
        ) AS has_turns`,
     );
     binds.push(machineId, now - TURN_EVENT_LEASE_MS, TURN_EVENT_MAX_LEASES, now);
@@ -252,21 +254,39 @@ async function probePendingWork(
     selects.push("0 AS has_turns");
   }
 
+  return { sql: `SELECT ${selects.join(", ")}`, binds };
+}
+
+/**
+ * Single-query probe across all four poll tables (`commands`, `swarm_relay`, `remote_launch`,
+ * `remote_turn_events`) so an idle 25s long poll uses ~1 D1 query per 5s check instead of 5,
+ * keeping Worker CPU time well under the Free Plan 10ms limit (pigeon-xpfl).
+ *
+ * Falls back to all-true if any query error occurs (e.g. minimal test schemas or a relay fault).
+ */
+async function probePendingWork(
+  db: D1Database,
+  machineId: string,
+  isMachine: boolean,
+  relayHeader: string | null,
+  now: number,
+): Promise<PendingWorkProbe> {
+  const { sql, binds } = buildPendingWorkProbeQuery(machineId, isMachine, relayHeader, now);
+
   try {
     const row = await db
-      .prepare(`SELECT ${selects.join(", ")}`)
+      .prepare(sql)
       .bind(...binds)
       .first<{
         has_cmd: number;
         has_swarm: number;
-        has_launch_req: number;
-        has_launch_res: number;
+        has_launch: number;
         has_turns: number;
       }>();
     return {
       hasCmd: Boolean(row?.has_cmd),
       hasSwarm: Boolean(row?.has_swarm),
-      hasLaunch: Boolean(row?.has_launch_req || row?.has_launch_res),
+      hasLaunch: Boolean(row?.has_launch),
       hasTurns: Boolean(row?.has_turns),
     };
   } catch (err) {
