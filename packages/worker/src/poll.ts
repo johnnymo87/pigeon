@@ -270,10 +270,13 @@ async function probePendingWork(
       hasTurns: Boolean(row?.has_turns),
     };
   } catch (err) {
-    if (isMissingTable(err)) {
-      return { hasCmd: true, hasSwarm: isMachine, hasLaunch: isMachine, hasTurns: isMachine };
+    if (!isMissingTable(err)) {
+      console.error("[poll] probe failed; falling back to per-table checks", {
+        machineId,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-    throw err;
+    return { hasCmd: true, hasSwarm: isMachine, hasLaunch: isMachine, hasTurns: isMachine };
   }
 }
 

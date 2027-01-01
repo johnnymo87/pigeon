@@ -1189,6 +1189,7 @@ async function shutdown(signal: string): Promise<void> {
     clearInterval(remoteTurnsReconcileTimer);
     remoteTurnsReconcileTimer = undefined;
   }
+  poller?.stop();
   relayFailSender?.stop();
 
   if (swarmArbiter) {

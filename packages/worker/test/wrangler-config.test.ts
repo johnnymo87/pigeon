@@ -32,4 +32,8 @@ describe("wrangler.toml observability configuration", () => {
     // keep_vars must stay on: `wrangler deploy` with it off also drops the secrets.
     expect(code).toMatch(/^keep_vars\s*=\s*true\b/m);
   });
+
+  test("enable_request_signal compatibility flag is enabled for long-poll disconnect abort (pigeon-xpfl)", () => {
+    expect(wranglerToml).toMatch(/^\s*compatibility_flags\s*=\s*\[[^\]]*"enable_request_signal"/m);
+  });
 });
