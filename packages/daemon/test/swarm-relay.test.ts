@@ -835,7 +835,7 @@ describe("relay wire client and poller", () => {
     ];
     const seenHeaders: Array<string | null> = [];
     const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
-      if (String(url).endsWith("/next")) {
+      if (new URL(String(url)).pathname.endsWith("/next")) {
         seenHeaders.push(new Headers(init?.headers).get("X-Pigeon-Swarm-Relay"));
         return new Response(JSON.stringify(responses.shift()), { status: 200 });
       }

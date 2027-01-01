@@ -1,5 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Poller, UNREGISTER_TIMEOUT_MS, type PollerCallbacks, type PollerConfig, type ExecuteMessage, type LaunchMessage, type KillMessage, type InterruptMessage, type CompactMessage, type McpListMessage, type McpEnableMessage, type McpDisableMessage, type ModelListMessage, type ModelSetMessage, type TagMessage, type QuoteMessage } from "../src/worker/poller";
+import {
+  Poller,
+  UNREGISTER_TIMEOUT_MS,
+  LONG_POLL_RECONNECT_DELAY_MS,
+  LONG_POLL_FETCH_OVERHEAD_MS,
+  type PollerCallbacks,
+  type PollerConfig,
+  type ExecuteMessage,
+  type LaunchMessage,
+  type KillMessage,
+  type InterruptMessage,
+  type CompactMessage,
+  type McpListMessage,
+  type McpEnableMessage,
+  type McpDisableMessage,
+  type ModelListMessage,
+  type ModelSetMessage,
+  type TagMessage,
+  type QuoteMessage,
+} from "../src/worker/poller";
 
 const BASE_CONFIG: PollerConfig = {
   workerUrl: "http://localhost:8787",
@@ -190,7 +209,7 @@ describe("Poller.poll()", () => {
     await poller.poll();
 
     expect(fetchFn).toHaveBeenCalledWith(
-      "http://localhost:8787/machines/devbox/next",
+      "http://localhost:8787/machines/devbox/next?timeout=25",
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer test-key" }) }),
     );
   });
@@ -259,7 +278,7 @@ describe("Poller.poll()", () => {
     await poller.poll();
 
     const [url] = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string];
-    expect(url).toBe("http://localhost:8787/machines/machine%20alpha/next");
+    expect(url).toBe("http://localhost:8787/machines/machine%20alpha/next?timeout=25");
   });
 
   it("throws on non-200/204 status", async () => {
@@ -540,7 +559,7 @@ describe("Poller start/stop", () => {
     const calls = (fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<[string]>;
     // Only the poll call should have been made, not the ack
     expect(calls).toHaveLength(1);
-    expect(calls[0]![0]).toBe("http://localhost:8787/machines/devbox/next");
+    expect(calls[0]![0]).toBe("http://localhost:8787/machines/devbox/next?timeout=25");
     poller.stop();
   });
 
@@ -2187,5 +2206,125 @@ describe("Poller.ensureTopic() (pigeon-ailu)", () => {
     }, healthMonitor).poller.ensureTopic({ sessionId: "gse_1", dir: "/tmp" });
     expect(res).toEqual({ ok: false, error: "fetch failed" });
     expect(healthMonitor.record).not.toHaveBeenCalled();
+  });
+});
+
+// ============================================================
+// Long polling (pigeon-xpfl)
+// ============================================================
+
+describe("Poller long polling (pigeon-xpfl)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("omits ?timeout= when longPollTimeoutSec is 0", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(noContent()) as unknown as typeof fetch;
+    const poller = new Poller({ ...BASE_CONFIG, longPollTimeoutSec: 0 }, makeCallbacks(), { fetchFn });
+
+    await poller.poll();
+
+    expect(fetchFn).toHaveBeenCalledWith(
+      "http://localhost:8787/machines/devbox/next",
+      expect.any(Object),
+    );
+  });
+
+  it("reconnects quickly after a held 25s long poll returns 204", async () => {
+    let calls = 0;
+    const fetchFn = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          calls++;
+          setTimeout(() => resolve(noContent()), 25_000);
+        }),
+    ) as unknown as typeof fetch;
+
+    const poller = new Poller(BASE_CONFIG, makeCallbacks(), { fetchFn });
+    poller.start();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+
+    // Worker finishes 25s hold
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(calls).toBe(1);
+
+    // Next poll opens after LONG_POLL_RECONNECT_DELAY_MS (100ms), NOT after 5000ms
+    await vi.advanceTimersByTimeAsync(LONG_POLL_RECONNECT_DELAY_MS);
+    expect(calls).toBe(2);
+
+    poller.stop();
+  });
+
+  it("does not tight-loop when an older worker ignores ?timeout=25 and returns 204 immediately", async () => {
+    const fetchFn = vi.fn().mockResolvedValue(noContent()) as unknown as typeof fetch;
+    const poller = new Poller({ ...BASE_CONFIG, pollIntervalMs: 5000 }, makeCallbacks(), { fetchFn });
+
+    poller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+
+    // At 4999ms, still only 1 call
+    await vi.advanceTimersByTimeAsync(4999);
+    expect((fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
+
+    // At 5000ms, 2nd call fires
+    await vi.advanceTimersByTimeAsync(1);
+    expect((fetchFn as unknown as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(2);
+
+    poller.stop();
+  });
+
+  it("stop() aborts the in-flight poll request", async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const fetchFn = vi.fn((_url: string, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        capturedSignal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
+    }) as unknown as typeof fetch;
+
+    const poller = new Poller(BASE_CONFIG, makeCallbacks(), { fetchFn });
+    poller.start();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(capturedSignal?.aborted).toBe(false);
+    poller.stop();
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it("aborts a hung long poll after timeout + overhead and backs off before retrying", async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const fetchFn = vi.fn((_url: string, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      });
+    }) as unknown as typeof fetch;
+
+    const poller = new Poller(
+      { ...BASE_CONFIG, pollIntervalMs: 5000, longPollTimeoutSec: 25 },
+      makeCallbacks(),
+      { fetchFn },
+    );
+    poller.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    // Client-side fetch timeout fires at 25s + 15s = 40s
+    await vi.advanceTimersByTimeAsync(25_000 + LONG_POLL_FETCH_OVERHEAD_MS);
+    expect(signals[0]?.aborted).toBe(true);
+
+    // Retries after pollIntervalMs (5s) error backoff
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(signals).toHaveLength(2);
+
+    poller.stop();
   });
 });

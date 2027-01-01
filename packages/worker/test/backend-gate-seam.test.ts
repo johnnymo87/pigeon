@@ -62,6 +62,7 @@ function makePoller(backends: string | undefined) {
       workerUrl: WORKER_URL,
       apiKey: "test-api-key",
       machineId: MACHINE,
+      longPollTimeoutSec: 0,
       ...(backends === undefined ? {} : { backends }),
     },
     NO_CALLBACKS,
@@ -344,7 +345,7 @@ describe("backend capability gate, across the real wire", () => {
   it("sends the capability header under its pinned name", async () => {
     let seen: string | null = null;
     const poller = new Poller(
-      { workerUrl: WORKER_URL, apiKey: "test-api-key", machineId: MACHINE, backends: "opencode,goose" },
+      { workerUrl: WORKER_URL, apiKey: "test-api-key", machineId: MACHINE, backends: "opencode,goose", longPollTimeoutSec: 0 },
       NO_CALLBACKS,
       {
         fetchFn: ((url: string, init?: RequestInit) => {

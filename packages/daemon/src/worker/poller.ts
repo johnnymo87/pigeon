@@ -175,8 +175,13 @@ export interface PollerConfig {
   workerUrl: string;
   apiKey: string;
   machineId: string;
-  /** Default 5000 ms */
+  /** Default 5000 ms (fallback short-poll interval and error backoff). */
   pollIntervalMs?: number;
+  /**
+   * Server-side long-poll hold in seconds sent as `?timeout=<N>` (pigeon-xpfl).
+   * Defaults to {@link DEFAULT_LONG_POLL_TIMEOUT_S} (25s). Set to 0 to disable.
+   */
+  longPollTimeoutSec?: number;
   /**
    * What this daemon can launch, as rendered by `advertisedBackends`. Sent on
    * every poll so the worker can refuse a command this daemon cannot serve
@@ -509,6 +514,15 @@ export const UNREGISTER_TIMEOUT_MS = 15_000;
 /** Consecutive refused polls before `onPollAuthRejected` fires: about one minute at 5s. */
 export const POLL_AUTH_ALERT_THRESHOLD = 12;
 
+/** Default server-side long-poll hold in seconds (`?timeout=25`, pigeon-xpfl). */
+export const DEFAULT_LONG_POLL_TIMEOUT_S = 25;
+
+/** Brief breather before opening the next long poll after a held 204 or delivered work. */
+export const LONG_POLL_RECONNECT_DELAY_MS = 100;
+
+/** Extra client-side fetch timeout above the server-side long-poll hold. */
+export const LONG_POLL_FETCH_OVERHEAD_MS = 15_000;
+
 /** What the worker says this daemon's credential is (`GET /whoami`, pigeon-k0qn.8). */
 export type WorkerIdentity =
   /** `transport` is present only when the worker says the machine is on Slack (pigeon-4ogz.5). */
@@ -541,7 +555,10 @@ export class Poller {
   private readonly fetchFn: typeof fetch;
   private readonly healthMonitor: WorkerHealthObserver | undefined;
   private readonly pollIntervalMs: number;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly longPollTimeoutSec: number;
+  private running = false;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private inFlightAbort: AbortController | null = null;
   private polling = false;
   private readonly onPollAuthRejected: ((status: number, consecutive: number) => void) | undefined;
   private pollAuthRejections = 0;
@@ -556,33 +573,42 @@ export class Poller {
     this.healthMonitor = deps.healthMonitor;
     this.onPollAuthRejected = deps.onPollAuthRejected;
     this.pollIntervalMs = config.pollIntervalMs ?? 5000;
+    this.longPollTimeoutSec = Math.max(0, Math.floor(config.longPollTimeoutSec ?? DEFAULT_LONG_POLL_TIMEOUT_S));
     this.unregisterTimeoutMs = deps.unregisterTimeoutMs ?? UNREGISTER_TIMEOUT_MS;
   }
 
-  /** Start polling — calls tick() immediately, then every pollIntervalMs. */
+  /** Start polling — calls tick() immediately, then self-schedules after each poll completes. */
   start(): void {
+    if (this.running) return;
+    this.running = true;
     void this.tick();
-    this.timer = setInterval(() => {
-      void this.tick();
-    }, this.pollIntervalMs);
   }
 
-  /** Stop polling and clear the interval. */
+  /** Stop polling, clear any pending timer, and abort any in-flight poll request. */
   stop(): void {
+    this.running = false;
     if (this.timer !== null) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.inFlightAbort !== null) {
+      this.inFlightAbort.abort();
+      this.inFlightAbort = null;
     }
   }
 
-  /** Poll once — guarded against overlapping polls. */
+  /** Poll once — guarded against overlapping polls, then schedules the next poll. */
   private async tick(): Promise<void> {
     if (this.polling) {
       return;
     }
     this.polling = true;
+    const startedAt = Date.now();
+    let hadWork = false;
+    let hadError = false;
     try {
       const { msg, swarm, launches, turnEvents } = await this.pollNext();
+      hadWork = msg !== null || swarm.length > 0 || launches.length > 0 || turnEvents.length > 0;
       if (swarm.length > 0 && this.callbacks.onRelayItems) {
         try {
           await this.callbacks.onRelayItems(swarm);
@@ -609,9 +635,31 @@ export class Poller {
       }
       await this.dispatch(msg);
     } catch (err) {
-      console.warn("[poller] tick error:", err instanceof Error ? err.message : String(err));
+      hadError = true;
+      if (this.running) {
+        console.warn("[poller] tick error:", err instanceof Error ? err.message : String(err));
+      }
     } finally {
       this.polling = false;
+      if (this.running) {
+        const elapsed = Date.now() - startedAt;
+        let nextDelay: number;
+        if (hadError) {
+          nextDelay = this.pollIntervalMs;
+        } else if (hadWork) {
+          nextDelay = this.longPollTimeoutSec > 0 ? LONG_POLL_RECONNECT_DELAY_MS : this.pollIntervalMs;
+        } else if (this.longPollTimeoutSec > 0 && elapsed >= this.pollIntervalMs) {
+          nextDelay = LONG_POLL_RECONNECT_DELAY_MS;
+        } else {
+          // Short-poll mode, or an older worker that ignored `?timeout=` and answered 204
+          // immediately: wait out the remainder of pollIntervalMs so we never tight-loop.
+          nextDelay = Math.max(0, this.pollIntervalMs - elapsed);
+        }
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          void this.tick();
+        }, nextDelay);
+      }
     }
   }
 
@@ -632,19 +680,36 @@ export class Poller {
     launches: unknown[];
     turnEvents: unknown[];
   }> {
-    const url = `${this.config.workerUrl}/machines/${encodeURIComponent(this.config.machineId)}/next`;
+    const baseUrl = `${this.config.workerUrl}/machines/${encodeURIComponent(this.config.machineId)}/next`;
+    const url = this.longPollTimeoutSec > 0 ? `${baseUrl}?timeout=${this.longPollTimeoutSec}` : baseUrl;
     const relayHeader = this.config.relayHeaderFn ? this.config.relayHeaderFn() : this.config.relayHeader;
-    const response = await this.fetchFn(url, {
-      headers: {
-        Authorization: `Bearer ${this.config.apiKey}`,
-        // Advertise what this daemon can launch. Omitted entirely when not
-        // configured, which the worker reads as a pre-gate daemon; sending an
-        // empty value instead would be read as "I can serve nothing" and
-        // refuse everything.
-        ...(this.config.backends ? { [BACKENDS_HEADER]: this.config.backends } : {}),
-        ...(relayHeader ? { [SWARM_RELAY_HEADER]: relayHeader } : {}),
-      },
-    });
+    const controller = new AbortController();
+    this.inFlightAbort = controller;
+    const fetchTimeoutMs =
+      this.longPollTimeoutSec > 0
+        ? this.longPollTimeoutSec * 1000 + LONG_POLL_FETCH_OVERHEAD_MS
+        : 30_000;
+    const timeoutId = setTimeout(() => controller.abort(), fetchTimeoutMs);
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        headers: {
+          Authorization: `Bearer ${this.config.apiKey}`,
+          // Advertise what this daemon can launch. Omitted entirely when not
+          // configured, which the worker reads as a pre-gate daemon; sending an
+          // empty value instead would be read as "I can serve nothing" and
+          // refuse everything.
+          ...(this.config.backends ? { [BACKENDS_HEADER]: this.config.backends } : {}),
+          ...(relayHeader ? { [SWARM_RELAY_HEADER]: relayHeader } : {}),
+        },
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+      if (this.inFlightAbort === controller) {
+        this.inFlightAbort = null;
+      }
+    }
 
     if (response.status === 401 || response.status === 403) {
       this.pollAuthRejections++;

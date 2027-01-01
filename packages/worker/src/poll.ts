@@ -1,10 +1,43 @@
 import { unauthorized } from "./auth";
 import { authenticate, checkActsAs } from "./credentials";
-import { pollNextCommand, ackCommand, touchMachine } from "./d1-ops";
+import { pollNextCommand, ackCommand, touchMachine, LEASE_TIMEOUT_MS } from "./d1-ops";
+import { LONG_POLL_MAX_TIMEOUT_MS } from "./machine-liveness";
 import { transportForChat } from "./chat";
-import { handOutRelayItems, SWARM_RELAY_HEADER, type HandOutItem } from "./relay";
-import { handOutLaunchItems, type LaunchHandOut } from "./remote-launch";
-import { handOutTurnEvents, type TurnEventHandOut } from "./remote-turns";
+import {
+  handOutRelayItems,
+  syncRelayAccept,
+  parseRelayHeader,
+  isMissingTable,
+  SWARM_RELAY_HEADER,
+  RELAY_LEASE_MS,
+  RELAY_MAX_LEASES,
+  type HandOutItem,
+} from "./relay";
+import {
+  handOutLaunchItems,
+  syncLaunchAccept,
+  LAUNCH_LEASE_MS,
+  LAUNCH_MAX_LEASES,
+  LAUNCH_RESULT_MAX_LEASES,
+  type LaunchHandOut,
+} from "./remote-launch";
+import {
+  handOutTurnEvents,
+  TURN_EVENT_LEASE_MS,
+  TURN_EVENT_MAX_LEASES,
+  type TurnEventHandOut,
+} from "./remote-turns";
+
+/** Maximum `?timeout=` hold in seconds (clamped server-side). */
+export const LONG_POLL_MAX_TIMEOUT_S = Math.floor(LONG_POLL_MAX_TIMEOUT_MS / 1000);
+
+/** Interval between D1 checks while holding a long poll open. */
+export const LONG_POLL_CHECK_INTERVAL_MS = 5_000;
+
+export interface PollNextOptions {
+  nowFn?: () => number;
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
 
 /**
  * The capability header a daemon sends to say what it can launch. Spelled
@@ -91,24 +124,187 @@ function parseMetadata(metadataJson: string | null | undefined): Record<string, 
   }
 }
 
+function parseLongPollTimeoutMs(request: Request): number {
+  const raw = new URL(request.url).searchParams.get("timeout");
+  if (!raw) return 0;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0;
+  return Math.min(Math.floor(parsed), LONG_POLL_MAX_TIMEOUT_S) * 1000;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+interface PendingWorkProbe {
+  hasCmd: boolean;
+  hasSwarm: boolean;
+  hasLaunch: boolean;
+  hasTurns: boolean;
+}
+
 /**
- * GET /machines/:id/next
+ * Single-query probe across all four poll tables (`commands`, `swarm_relay`, `remote_launch`,
+ * `remote_turn_events`) so an idle 25s long poll uses ~1 D1 query per 5s check instead of 5,
+ * keeping Worker CPU time well under the Free Plan 10ms limit (pigeon-xpfl).
+ *
+ * Falls back to all-true if an optional table is missing (minimal test schemas).
+ */
+async function probePendingWork(
+  db: D1Database,
+  machineId: string,
+  isMachine: boolean,
+  relayHeader: string | null,
+  now: number,
+): Promise<PendingWorkProbe> {
+  const selects: string[] = [];
+  const binds: unknown[] = [];
+
+  selects.push(
+    `EXISTS(
+       SELECT 1 FROM commands
+       WHERE machine_id = ?
+         AND (status = 'pending' OR (status = 'leased' AND leased_at < ?))
+     ) AS has_cmd`,
+  );
+  binds.push(machineId, now - LEASE_TIMEOUT_MS);
+
+  const header = isMachine ? parseRelayHeader(relayHeader) : null;
+
+  if (header && (header.accept.length > 0 || header.failures)) {
+    const placeholders = header.accept.map(() => "?").join(",");
+    const messageClause =
+      header.accept.length > 0 ? `(item_kind = 'message' AND from_machine IN (${placeholders}))` : "0";
+    const failureClause = header.failures ? "item_kind = 'failure'" : "0";
+    selects.push(
+      `EXISTS(
+         SELECT 1 FROM swarm_relay
+         WHERE to_machine = ?
+           AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
+           AND lease_count < ?
+           AND expires_at > ?
+           AND (${messageClause} OR ${failureClause})
+       ) AS has_swarm`,
+    );
+    binds.push(machineId, now - RELAY_LEASE_MS, RELAY_MAX_LEASES, now, ...header.accept);
+  } else {
+    selects.push("0 AS has_swarm");
+  }
+
+  if (header && header.launch.length > 0) {
+    const placeholders = header.launch.map(() => "?").join(",");
+    selects.push(
+      `EXISTS(
+         SELECT 1 FROM remote_launch
+         WHERE to_machine = ?
+           AND item_kind = 'launch'
+           AND from_machine IN (${placeholders})
+           AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
+           AND lease_count < ?
+           AND expires_at - ? >= ?
+       ) AS has_launch_req`,
+    );
+    binds.push(machineId, ...header.launch, now - LAUNCH_LEASE_MS, LAUNCH_MAX_LEASES, now, LAUNCH_LEASE_MS);
+  } else {
+    selects.push("0 AS has_launch_req");
+  }
+
+  if (header && header.failures) {
+    selects.push(
+      `EXISTS(
+         SELECT 1 FROM remote_launch
+         WHERE to_machine = ?
+           AND item_kind = 'result'
+           AND (status = 'queued' OR (status = 'leased' AND leased_at < ?))
+           AND lease_count < ?
+           AND expires_at > ?
+       ) AS has_launch_res`,
+    );
+    binds.push(machineId, now - LAUNCH_LEASE_MS, LAUNCH_RESULT_MAX_LEASES, now);
+  } else {
+    selects.push("0 AS has_launch_res");
+  }
+
+  if (header && header.turns) {
+    selects.push(
+      `EXISTS(
+         SELECT 1 FROM remote_turn_events
+         WHERE to_machine = ?
+           AND status IN ('queued', 'leased')
+           AND (status = 'queued' OR leased_at < ?)
+           AND lease_count < ?
+           AND expires_at > ?
+       ) AS has_turns`,
+    );
+    binds.push(machineId, now - TURN_EVENT_LEASE_MS, TURN_EVENT_MAX_LEASES, now);
+  } else {
+    selects.push("0 AS has_turns");
+  }
+
+  try {
+    const row = await db
+      .prepare(`SELECT ${selects.join(", ")}`)
+      .bind(...binds)
+      .first<{
+        has_cmd: number;
+        has_swarm: number;
+        has_launch_req: number;
+        has_launch_res: number;
+        has_turns: number;
+      }>();
+    return {
+      hasCmd: Boolean(row?.has_cmd),
+      hasSwarm: Boolean(row?.has_swarm),
+      hasLaunch: Boolean(row?.has_launch_req || row?.has_launch_res),
+      hasTurns: Boolean(row?.has_turns),
+    };
+  } catch (err) {
+    if (!isMissingTable(err)) {
+      console.error("[poll] probe failed; falling back to per-table checks", {
+        machineId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return { hasCmd: true, hasSwarm: isMachine, hasLaunch: isMachine, hasTurns: isMachine };
+  }
+}
+
+/**
+ * GET /machines/:id/next[?timeout=25]
  *
  * Poll for next pending command for a machine.
  * Returns 204 if no commands available.
  * Returns JSON command payload if a command is available.
  * Updates machine last_poll_at for online detection.
  *
+ * With `?timeout=N` (clamped to LONG_POLL_MAX_TIMEOUT_S = 25s), holds the request open and
+ * probes D1 every LONG_POLL_CHECK_INTERVAL_MS (5s) with a single `SELECT EXISTS(...)` query,
+ * returning as soon as work arrives or the client disconnects (`request.signal`). Without
+ * `?timeout=`, behaves identically to a single immediate check (backward compatible).
+ *
  * With a machine credential and `X-Pigeon-Swarm-Relay`, also hands out cross-machine relay
- * items as `swarm: [...]` and remote launch items as `launches: [...]` on whichever response
- * the command step returns; a 204 then becomes `200 {swarm?, launches?}` (pigeon-k0qn.5, relay.ts;
- * pigeon-k0qn.17, remote-launch.ts). A daemon that never sends the header never sees them.
+ * items as `swarm: [...]`, remote launch items as `launches: [...]`, and remote turn events as
+ * `turn_events: [...]` on whichever response the command step returns; a 204 then becomes
+ * `200 {swarm?, launches?, turn_events?}` (pigeon-k0qn.5, relay.ts; pigeon-k0qn.17,
+ * remote-launch.ts). A daemon that never sends the header never sees them.
  */
 export async function handlePollNext(
   db: D1Database,
   env: Env,
   request: Request,
   machineId: string,
+  opts?: PollNextOptions,
 ): Promise<Response> {
   const principal = await authenticate(request, env);
   if (!principal) {
@@ -120,50 +316,86 @@ export async function handlePollNext(
   const refused = checkActsAs(principal, env, machineId);
   if (refused) return refused;
 
-  await touchMachine(db, machineId);
-
-  // Relay items (pigeon-k0qn.5) and remote launch items (pigeon-k0qn.17) are claimed once,
-  // before the command loop, and attached to whichever response it returns. Machine
-  // credentials only: the shared key can never collect relays or launches. Neither hand-out
-  // throws.
+  const nowFn = opts?.nowFn ?? Date.now;
+  const sleepFn = opts?.sleepFn ?? sleepWithAbort;
+  const timeoutMs = parseLongPollTimeoutMs(request);
   const relayHeader = request.headers.get(SWARM_RELAY_HEADER);
-  const swarm: HandOutItem[] =
-    principal.kind === "machine"
-      ? await handOutRelayItems(db, machineId, relayHeader)
-      : [];
-  const launches: LaunchHandOut[] =
-    principal.kind === "machine"
-      ? await handOutLaunchItems(db, machineId, relayHeader)
-      : [];
-  const turnEvents: TurnEventHandOut[] =
-    principal.kind === "machine"
-      ? await handOutTurnEvents(db, machineId, relayHeader)
-      : [];
-  if (swarm.length === 0 && launches.length === 0 && turnEvents.length === 0) {
-    return nextCommand(db, env, request, machineId);
+  const isMachine = principal.kind === "machine";
+
+  // Setup runs ONCE per poll request (not per long-poll check iteration).
+  await touchMachine(db, machineId);
+  if (isMachine) {
+    await syncRelayAccept(db, machineId, relayHeader);
+    await syncLaunchAccept(db, machineId, relayHeader);
   }
 
-  let response: Response;
-  try {
-    response = await nextCommand(db, env, request, machineId);
-  } catch (err) {
-    // The command stays leased and is retried after its lease, exactly as with the 500 this
-    // would otherwise be; the relay and launch items must not ride that 500 into a 60s re-lease.
-    console.error("[poll] command step failed; returning relay and launch items only", {
-      machineId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    response = new Response(null, { status: 204 });
+  const deadline = nowFn() + timeoutMs;
+
+  while (true) {
+    if (request.signal?.aborted) {
+      return new Response(null, { status: 204 });
+    }
+
+    const probe = await probePendingWork(db, machineId, isMachine, relayHeader, Date.now());
+    if (probe.hasCmd || probe.hasSwarm || probe.hasLaunch || probe.hasTurns) {
+      // Re-check abort right before leasing so we do not lease items for a disconnected client.
+      if (request.signal?.aborted) {
+        return new Response(null, { status: 204 });
+      }
+
+      const swarm: HandOutItem[] =
+        isMachine && probe.hasSwarm
+          ? await handOutRelayItems(db, machineId, relayHeader, Date.now(), { skipSync: true })
+          : [];
+      const launches: LaunchHandOut[] =
+        isMachine && probe.hasLaunch
+          ? await handOutLaunchItems(db, machineId, relayHeader, Date.now(), { skipSync: true })
+          : [];
+      const turnEvents: TurnEventHandOut[] =
+        isMachine && probe.hasTurns
+          ? await handOutTurnEvents(db, machineId, relayHeader)
+          : [];
+
+      if (swarm.length === 0 && launches.length === 0 && turnEvents.length === 0) {
+        if (probe.hasCmd) {
+          return nextCommand(db, env, request, machineId);
+        }
+        // Raced with another poll on relay/launch/turn items; continue waiting if time remains.
+      } else {
+        let response: Response;
+        if (probe.hasCmd) {
+          try {
+            response = await nextCommand(db, env, request, machineId);
+          } catch (err) {
+            // The command stays leased and is retried after its lease, exactly as with the 500 this
+            // would otherwise be; the relay and launch items must not ride that 500 into a 60s re-lease.
+            console.error("[poll] command step failed; returning relay and launch items only", {
+              machineId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+            response = new Response(null, { status: 204 });
+          }
+        } else {
+          response = new Response(null, { status: 204 });
+        }
+
+        const extra: Record<string, unknown> = {};
+        if (swarm.length > 0) extra.swarm = swarm;
+        if (launches.length > 0) extra.launches = launches;
+        if (turnEvents.length > 0) extra.turn_events = turnEvents;
+
+        if (response.status === 204) return Response.json(extra);
+        const body = (await response.json()) as Record<string, unknown>;
+        return Response.json({ ...body, ...extra }, { status: response.status });
+      }
+    }
+
+    const remaining = deadline - nowFn();
+    if (remaining <= 0) {
+      return new Response(null, { status: 204 });
+    }
+    await sleepFn(Math.min(LONG_POLL_CHECK_INTERVAL_MS, remaining), request.signal);
   }
-
-  const extra: Record<string, unknown> = {};
-  if (swarm.length > 0) extra.swarm = swarm;
-  if (launches.length > 0) extra.launches = launches;
-  if (turnEvents.length > 0) extra.turn_events = turnEvents;
-
-  if (response.status === 204) return Response.json(extra);
-  const body = (await response.json()) as Record<string, unknown>;
-  return Response.json({ ...body, ...extra }, { status: response.status });
 }
 
 /** The command half of the poll: today's behaviour, unchanged. */
