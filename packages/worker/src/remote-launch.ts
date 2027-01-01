@@ -504,16 +504,15 @@ export async function runLaunchExpiry(
 }
 
 /**
- * Leases at most LAUNCH_HANDOUT_LIMIT launch items and (if failures=1) up to
- * LAUNCH_RESULT_HANDOUT_LIMIT result items for the polling machine.
- * Never throws.
+ * Sync the machine's advertised launch accept list and run bounded launch expiry.
+ * Run once at the start of a poll request (even a multi-check long poll). Never throws.
  */
-export async function handOutLaunchItems(
+export async function syncLaunchAccept(
   db: D1Database,
   machineId: string,
   headerValue: string | null,
   now: number = Date.now(),
-): Promise<LaunchHandOut[]> {
+): Promise<void> {
   try {
     const header = parseRelayHeader(headerValue);
     if (header === null) {
@@ -521,7 +520,7 @@ export async function handOutLaunchItems(
         .prepare("UPDATE machine_launch_accept SET accept_csv = '', updated_at = ? WHERE machine_id = ? AND accept_csv <> ''")
         .bind(now, machineId)
         .run();
-      return [];
+      return;
     }
     const csv = header.launch.join(",");
     await db
@@ -534,6 +533,31 @@ export async function handOutLaunchItems(
       .run();
 
     await runLaunchExpiry(db, now, { machine: machineId, limit: 20 });
+  } catch (err) {
+    if (!isMissingTable(err)) {
+      console.error("[remote-launch] accept sync failed; poll continues", { machineId, error: String(err) });
+    }
+  }
+}
+
+/**
+ * Leases at most LAUNCH_HANDOUT_LIMIT launch items and (if failures=1) up to
+ * LAUNCH_RESULT_HANDOUT_LIMIT result items for the polling machine.
+ * Never throws.
+ */
+export async function handOutLaunchItems(
+  db: D1Database,
+  machineId: string,
+  headerValue: string | null,
+  now: number = Date.now(),
+  opts?: { skipSync?: boolean },
+): Promise<LaunchHandOut[]> {
+  try {
+    const header = parseRelayHeader(headerValue);
+    if (!opts?.skipSync) {
+      await syncLaunchAccept(db, machineId, headerValue, now);
+    }
+    if (header === null) return [];
 
     const launchItems: LaunchHandOut[] = [];
     if (header.launch.length > 0) {

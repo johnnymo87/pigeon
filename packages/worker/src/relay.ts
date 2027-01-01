@@ -542,12 +542,16 @@ export type HandOutItem =
  * the poll proceeds as if nothing were queued. Items leased by a poll whose response is then
  * lost come back after RELAY_LEASE_MS.
  */
-export async function handOutRelayItems(
+/**
+ * Sync the machine's advertised relay accept list into D1 `machine_relay_accept`.
+ * Run once at the start of a poll request (even a multi-check long poll). Never throws.
+ */
+export async function syncRelayAccept(
   db: D1Database,
   machineId: string,
   headerValue: string | null,
   now: number = Date.now(),
-): Promise<HandOutItem[]> {
+): Promise<void> {
   const header = parseRelayHeader(headerValue);
   try {
     if (header === null) {
@@ -557,7 +561,7 @@ export async function handOutRelayItems(
         .prepare("UPDATE machine_relay_accept SET accept_csv = '', updated_at = ? WHERE machine_id = ? AND accept_csv <> ''")
         .bind(now, machineId)
         .run();
-      return [];
+      return;
     }
     const csv = header.accept.join(",");
     // Written only when it changes: a write per poll per machine would double D1's row writes.
@@ -569,6 +573,26 @@ export async function handOutRelayItems(
       )
       .bind(machineId, csv, now)
       .run();
+  } catch (err) {
+    if (!isMissingTable(err)) {
+      console.error("[relay] accept sync failed; poll continues", { machineId, error: String(err) });
+    }
+  }
+}
+
+export async function handOutRelayItems(
+  db: D1Database,
+  machineId: string,
+  headerValue: string | null,
+  now: number = Date.now(),
+  opts?: { skipSync?: boolean },
+): Promise<HandOutItem[]> {
+  const header = parseRelayHeader(headerValue);
+  try {
+    if (!opts?.skipSync) {
+      await syncRelayAccept(db, machineId, headerValue, now);
+    }
+    if (header === null) return [];
 
     if (header.accept.length === 0 && !header.failures) return [];
     const placeholders = header.accept.map(() => "?").join(",");

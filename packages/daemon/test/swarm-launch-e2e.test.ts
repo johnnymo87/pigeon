@@ -217,6 +217,7 @@ async function world(): Promise<World> {
       apiKey: KEY_DEVBOX,
       machineId: "devbox",
       relayHeader: relayPollHeader(["cloudbox"], true, []),
+      longPollTimeoutSec: 0,
     },
     {
       onLaunchItems: async (items: unknown[]) => {
@@ -240,6 +241,7 @@ async function world(): Promise<World> {
       apiKey: KEY_CLOUDBOX,
       machineId: "cloudbox",
       relayHeader: relayPollHeader(["devbox"], true, ["devbox"]),
+      longPollTimeoutSec: 0,
     },
     {
       onLaunchItems: async (items: unknown[]) => {

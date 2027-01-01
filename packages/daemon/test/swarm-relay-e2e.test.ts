@@ -205,7 +205,7 @@ async function world(): Promise<World> {
 
   const poller = (storage: StorageDb, machine: string, key: string, accept: string[], client: RelayClient) =>
     new Poller(
-      { workerUrl: "https://worker", apiKey: key, machineId: machine, relayHeader: relayPollHeader(accept, true) },
+      { workerUrl: "https://worker", apiKey: key, machineId: machine, relayHeader: relayPollHeader(accept, true), longPollTimeoutSec: 0 },
       {
         onRelayItems: async (items: unknown[]) => {
           const acks = await processRelayItems({ storage, selfMachineId: machine, acceptFrom: accept, log: quiet }, items);
@@ -381,7 +381,7 @@ describe("cross-machine relay end to end", () => {
   it("a worker refusal fails the send at once (cloudbox does not accept devbox)", async () => {
     const w = await world();
     w.cloudPoller = new Poller(
-      { workerUrl: "https://worker", apiKey: KEY_CLOUDBOX, machineId: "cloudbox", relayHeader: relayPollHeader([], true) },
+      { workerUrl: "https://worker", apiKey: KEY_CLOUDBOX, machineId: "cloudbox", relayHeader: relayPollHeader([], true), longPollTimeoutSec: 0 },
       {} as never,
       { fetchFn: (w.devPoller as unknown as { fetchFn: typeof fetch }).fetchFn },
     );

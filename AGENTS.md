@@ -16,7 +16,7 @@ Use this file as the quickstart and table of contents for agent-facing docs.
 - Swarm route exists (local): `curl -s -X POST -H 'content-type: application/json' -H "Authorization: Bearer $(cat /run/secrets/pigeon_daemon_auth_token)" http://127.0.0.1:4731/swarm/send -d '{}'` → expect `{"error":"from is required"}` (NOT 404)
 - Deploy worker: `npm run --workspace @pigeon/worker deploy`
 - Deploy daemon: `scripts/deploy-daemon.sh` on each machine (pull, `npm install` under the daemon's own node, restart, poll `/health`; `--dry-run` first). Never a bare `npm install` for a deploy: `better-sqlite3` is native and must match the service's node. See [cross-device-deployment](.agents/skills/cross-device-deployment/SKILL.md).
-- **D1 is on the Workers Free plan: 100k rows written a day, then every D1 call errors until 00:00 UTC.** Check a day with `npx wrangler d1 info pigeon-router` (`rows_written_24h`) and attribute it with `npx wrangler d1 insights pigeon-router --sort-by writes --timePeriod 1d`. Each index on a table adds a row written per insert. The poll heartbeat is throttled for this reason (`pigeon-wl7a`): `touchMachine` rewrites `machines.last_poll_at` only when it is 30s old, and a machine counts as offline after 90s (`packages/worker/src/machine-liveness.ts`, which states the rule tying the two together). Plan bulk deletes (a purge) against that cap.
+- **D1 is on the Workers Free plan: 100k rows written a day, then every D1 call errors until 00:00 UTC.** Check a day with `npx wrangler d1 info pigeon-router` (`rows_written_24h`) and attribute it with `npx wrangler d1 insights pigeon-router --sort-by writes --timePeriod 1d`. Each index on a table adds a row written per insert. The poll heartbeat is throttled for this reason (`pigeon-wl7a`, updated in `pigeon-xpfl` for 25s long polling): `touchMachine` rewrites `machines.last_poll_at` only when it is 15s old, and a machine counts as offline after 90s (`packages/worker/src/machine-liveness.ts`, which states the rule tying the two together). Plan bulk deletes (a purge) against that cap.
 
 ### Heavy commands and your serve's memory cgroup
 
@@ -130,14 +130,14 @@ Slack events/commands/interactivity ─→ POST /slack/<machine>/{events,command
                                                                                               ↓
                                                                             Worker → D1 (SQLite)
                                                                                        ↑
-                                    Daemon polls:  GET  /machines/:id/next    (every 5s)
+                                    Daemon polls:  GET  /machines/:id/next?timeout=25 (25s long poll, 5s D1 probe)
                                     Daemon acks:   POST /commands/:id/ack
                                     Daemon sends:  POST /notifications/send   (→ Slack)
                                                                                        ↓
                                                                                  honkd / Goose ACP
 ```
 
-Messages flow: Slack → Worker (Cloudflare) → D1 ← Daemon (polls every 5s) → honkd / Goose ACP.
+Messages flow: Slack → Worker (Cloudflare) → D1 ← Daemon (25s long poll) → honkd / Goose ACP.
 
 **Which workspace a machine is in.** The worker decides, not the daemon: a machine can post exactly
 when the worker holds a `SLACK_WORKSPACE_<MACHINE>` secret for it (machine id upper-cased, `-`
@@ -166,9 +166,7 @@ execute-envelope sources the daemon sends are `chat-reply`/`chat-callback` since
 daemon older than that sends. A plugin loaded before e2d5dd1 (pigeon #248) refuses the new names, so
 never run such a plugin against a current daemon.
 
-The worker stores commands in D1 (Cloudflare's serverless SQLite). The daemon short-polls for commands via HTTP. No long-lived connections. If the worker restarts, the next poll succeeds against the new instance. If the daemon restarts, pending commands wait in D1 until it comes back.
-
-**Future improvement (noted, not planned):** Long polling at the Worker level (`GET /machines/:id/next?timeout=25`) to reduce polling traffic. Not needed at current scale. See [design doc](docs/plans/2026-03-14-d1-polling-architecture-design.md).
+The worker stores commands in D1 (Cloudflare's serverless SQLite). Daemons long-poll `GET /machines/:id/next?timeout=25` (`pigeon-xpfl`), where the worker holds an idle poll for up to 25s and probes D1 every 5s with a single combined `SELECT EXISTS(...)` query across `commands`, `swarm_relay`, `remote_launch`, and `remote_turn_events` (keeping Worker CPU time well under the Free Plan 10ms limit). Absent `?timeout=`, the worker answers immediately (backward compatible with older daemons); a new daemon against an older worker falls back to 5s short polling without tight-looping. No long-lived WebSocket connections: if the worker restarts, the next poll succeeds against the new instance. If the daemon restarts, pending commands wait in D1 until it comes back.
 
 ### Model Override
 

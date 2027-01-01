@@ -21,7 +21,7 @@ import {
   SWEEP_ID_CHUNK,
   MAX_QUEUE_PER_MACHINE,
 } from "../src/d1-ops";
-import { HEARTBEAT_WRITE_INTERVAL_MS, MACHINE_ONLINE_MS } from "../src/machine-liveness";
+import { HEARTBEAT_WRITE_INTERVAL_MS, LONG_POLL_MAX_TIMEOUT_MS, MACHINE_ONLINE_MS } from "../src/machine-liveness";
 import { RELAY_ONLINE_MS } from "../src/relay";
 import { LAUNCH_ONLINE_MS } from "../src/remote-launch";
 import {
@@ -2028,13 +2028,12 @@ describe("d1-ops", () => {
     expect(row!.last_poll_at).toBe(now);
   });
 
-  it("the online threshold tolerates a throttled heartbeat plus a long poll stall", () => {
+  it("the online threshold tolerates a throttled heartbeat plus a long poll hold and tick stall", () => {
     // Longest known single-tick stall in the daemon: a remote launch (health 5s + create 20s +
     // prompt 20s). See machine-liveness.ts.
-    const DAEMON_POLL_INTERVAL_MS = 5_000;
     const LONGEST_TICK_STALL_MS = 45_000;
     expect(MACHINE_ONLINE_MS).toBeGreaterThanOrEqual(
-      HEARTBEAT_WRITE_INTERVAL_MS + DAEMON_POLL_INTERVAL_MS + LONGEST_TICK_STALL_MS,
+      HEARTBEAT_WRITE_INTERVAL_MS + LONG_POLL_MAX_TIMEOUT_MS + LONGEST_TICK_STALL_MS,
     );
     expect(RELAY_ONLINE_MS).toBe(MACHINE_ONLINE_MS);
     expect(LAUNCH_ONLINE_MS).toBe(MACHINE_ONLINE_MS);
